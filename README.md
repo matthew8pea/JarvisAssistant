@@ -4,6 +4,14 @@ Jarvis is a local desktop assistant. Voice input uses your microphone, faster-wh
 
 **Start here:** double-click `INSTALL_AND_RUN.bat`. It uses the project virtual environment, repairs a non-portable/broken one, installs the packages into the exact Python interpreter it launches, creates `.env` when needed, runs diagnostics, and starts Jarvis. It does not overwrite an existing `.env` file.
 
+## Install
+
+Download `JarvisSetup.exe` from the repository's Releases page and run it. It installs Jarvis for your user, adds Python and Ollama if they are missing, and downloads the local model (several GB in total). Then open **Jarvis** from the Start menu.
+
+The app has push to talk, chat memory, routines, folder search, weather and an optional Google Gemini mode. Web searches, weather, location and Gemini send data online; Gemini also receives screenshots when you ask about your screen while it is ticked.
+
+To build the installer, run the **Build installer** workflow under Actions, or compile `installer/jarvis.iss` with Inno Setup.
+
 ## Requirements
 
 - Windows 10 or Windows 11.
@@ -92,7 +100,7 @@ Edit `.env` to change settings. Important options:
 | `WAKE_ENGINE` | `auto` | `auto`, `openwakeword`, or `whisper` |
 | `WAKE_THRESHOLD` | `0.5` | Wake-word confidence threshold |
 | `FOLLOW_UP_SECONDS` | `6` | Listening time after a reply without the wake word; `0` turns it off |
-| `PIPER_VOICE` | `en_US-lessac-medium` | Neural voice; `off` uses the Windows voice |
+| `KOKORO_VOICE` | `bm_george` | Neural voice; `off` uses the Windows voice |
 | `WHISPER_DEVICE` | `auto` | `auto` tries the NVIDIA GPU first; `cpu` skips it |
 | `WHISPER_MODEL` | `small.en` | Speech-recognition model size |
 | `MIC_DEVICE` | blank | Automatic input, or a specific device number/name fragment |

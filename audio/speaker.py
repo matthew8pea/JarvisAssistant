@@ -172,27 +172,8 @@ class Pyttsx3Speaker(BaseSpeaker):
         self._stop_flag.set()
 
 
-class PiperSpeaker(BaseSpeaker):
-    """Offline neural voice. The voice file is downloaded into models/ once."""
-
-    def __init__(self, voice: str, assistant_name: str = "Jarvis", rate: int = 185) -> None:
-        import sounddevice as sd
-        from piper_tts import PiperVoice, SynthesisConfig
-        from piper_tts.download_voices import download_voice
-
-        folder = Path(__file__).resolve().parent.parent / "models"
-        model = folder / f"{voice}.onnx"
-        if not model.is_file() or not Path(f"{model}.json").is_file():
-            logging.getLogger("jarvis.speaker").info("Downloading the voice %s.", voice)
-            folder.mkdir(exist_ok=True)
-            download_voice(voice, folder, force_redownload=True)
-        self._sd = sd
-        self._voice = PiperVoice.load(model)
-        # TTS_RATE 185 is normal speed; a bigger number talks faster.
-        self._settings = SynthesisConfig(length_scale=185 / max(60, rate))
-        self.assistant_name = assistant_name
-        self._stop_flag = threading.Event()
-        self._lock = threading.Lock()  # replies and timer alerts take turns
+class NeuralSpeaker(BaseSpeaker):
+    """Playback and interrupting for a neural voice. Subclasses set up the voice."""
 
     def speak(self, text: str) -> None:
         shown = (text or "").strip()

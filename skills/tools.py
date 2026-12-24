@@ -110,10 +110,21 @@ class ToolBox:
     def _web_results(self, args: dict) -> str:
         from ddgs import DDGS
 
-        results = DDGS(timeout=8).text(str(args["query"]), region="us-en", max_results=6)
+        def find(**extra):
+            found = DDGS(timeout=8).text(str(args["query"]), region="us-en", max_results=10, **extra)
+            # Some engines return their own redirect paths ("/go/..."), which can't be opened.
+            return found, [r for r in found if str(r.get("href", "")).startswith("http")]
+
+        results, linked = find()
+        if not linked:
+            try:
+                results, linked = find(backend="duckduckgo")
+            except Exception:
+                pass  # keep the first results, just without links
+        results = (linked or results)[:6]
         if not results:
             return "The search returned nothing."
-        self.sources = [r.get("href", "") for r in results[:3] if r.get("href")]
+        self.sources = [r["href"] for r in linked[:3]]
         return "\n\n".join(
             f"{number}. {r.get('title', '')}\n{str(r.get('body', ''))[:500]}"
             for number, r in enumerate(results, 1)

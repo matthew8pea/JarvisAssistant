@@ -5,7 +5,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from audio.speaker import PiperSpeaker
+from audio.speaker import NeuralSpeaker
 
 _URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 _FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
@@ -25,7 +25,7 @@ def _download(name: str) -> Path:
 
 
 class _Voice:
-    """Gives Kokoro the same synthesize() shape as a Piper voice."""
+    """Gives Kokoro the synthesize() shape the speaker expects."""
 
     def __init__(self, voice: str, speed: float) -> None:
         from kokoro_onnx import Kokoro
@@ -44,8 +44,8 @@ class _Voice:
             yield SimpleNamespace(audio_float_array=samples, sample_channels=1, sample_rate=rate)
 
 
-class KokoroSpeaker(PiperSpeaker):
-    """Same playback and interrupt handling as Piper, with a Kokoro voice."""
+class KokoroSpeaker(NeuralSpeaker):
+    """Same playback and interrupt handling as any neural voice, with Kokoro."""
 
     def __init__(self, voice: str, assistant_name: str = "Jarvis", rate: int = 185) -> None:
         import threading

@@ -68,7 +68,7 @@ class HybridBrain(OllamaBrain):
         tools = [t for t in payload.get("tools", []) if t["function"]["name"] not in LOCAL_TOOLS]
         if tools:
             body["tools"] = tools
-        text, pending, calls = "", "", []
+        text, pending, calls, reason = "", "", [], ""
         try:
             for wait in (1, 3, None):  # a busy server often works a moment later
                 response = requests.post(URL, json={**body, "stream": True}, timeout=(10, 90), stream=True,
@@ -80,7 +80,9 @@ class HybridBrain(OllamaBrain):
             for line in response.iter_lines():
                 if not line.startswith(b"data:") or line.endswith(b"[DONE]"):
                     continue
-                delta = json.loads(line[5:])["choices"][0].get("delta", {})
+                choice = json.loads(line[5:])["choices"][0]
+                reason = choice.get("finish_reason") or reason
+                delta = choice.get("delta", {})
                 for part in delta.get("tool_calls") or []:
                     function = part.get("function", {})
                     if function.get("name"):  # a new call; later pieces only add arguments
@@ -103,6 +105,8 @@ class HybridBrain(OllamaBrain):
                 return text, []
             self.notice(f"Gemini didn't answer ({problem}). Using the local model.")
             return super()._chat(payload, on_chunk)
+        if reason and reason.lower() not in ("stop", "tool_calls"):
+            self.notice(f"Gemini cut that answer off (reason: {reason}).")
         rest = pending.strip()
         if rest and on_chunk is not None and on_chunk(rest) is False:
             return text, []

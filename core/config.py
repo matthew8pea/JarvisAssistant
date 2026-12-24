@@ -68,7 +68,6 @@ class Config:
     ollama_timeout_seconds: int = 180
     whisper_device: str = "auto"
     follow_up_seconds: float = 6.0
-    piper_voice: str = "en_US-lessac-medium"
     ollama_num_ctx: int = 8192
     ptt_key: str = "F9"
     kokoro_voice: str = "bm_george"
@@ -100,7 +99,6 @@ class Config:
             wake_engine=wake_engine,
             wake_threshold=_float_env("WAKE_THRESHOLD", 0.5),
             follow_up_seconds=max(0.0, _float_env("FOLLOW_UP_SECONDS", 6.0)),
-            piper_voice=os.getenv("PIPER_VOICE", "").strip() or "en_US-lessac-medium",
             whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto",
             whisper_model=os.getenv("WHISPER_MODEL", "small.en").strip() or "small.en",
             mic_silence_timeout=_float_env("MIC_SILENCE_TIMEOUT", 1.2),

@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 
 if sys.stdout is None:  # pythonw has no console
     sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
@@ -43,7 +44,8 @@ class Bridge:
         self.app.show("Jarvis", text)
         self.app.memory.add("Jarvis", text)
         if self.app.voice and self.app.speak_on:
-            self.app.voice.speak(text)
+            # For a search overview, read the answer aloud and leave the points on screen.
+            self.app.voice.speak(text.split("\n\n")[0] if "\n- " in text else text)
 
     def stop(self):
         if self.app.voice:
@@ -217,7 +219,15 @@ class App:
             if kind == "chat":
                 self.chat.configure(state="normal")
                 self.chat.insert("end", f"{data[0]}\n", "who")
-                self.chat.insert("end", f"{data[1]}\n\n")
+                if data[0] == "Sources":  # clickable links
+                    for url in data[1].splitlines():
+                        tag = f"link:{url}"
+                        self.chat.tag_configure(tag, foreground=ACCENT, underline=True)
+                        self.chat.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
+                        self.chat.insert("end", f"{url}\n", tag)
+                    self.chat.insert("end", "\n")
+                else:
+                    self.chat.insert("end", f"{data[1]}\n\n")
                 self.chat.configure(state="disabled")
                 self.chat.see("end")
             elif kind == "status":

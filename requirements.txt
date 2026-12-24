@@ -11,7 +11,6 @@ faster-whisper>=1.2.1
 openwakeword>=0.6.0
 nvidia-cublas-cu12; platform_system == "Windows"
 nvidia-cudnn-cu12==9.*; platform_system == "Windows"
-piper-tts>=1.9
 kokoro-onnx>=0.4
 pillow>=10.0
 ddgs>=9.0
