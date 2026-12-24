@@ -1,0 +1,13 @@
+from abc import ABC, abstractmethod
+
+
+class BaseBrain(ABC):
+    @abstractmethod
+    def health_check(self) -> bool:
+        """Verify the AI backend is reachable."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def think(self, user_input: str) -> str:
+        """Generate a response from the AI backend."""
+        raise NotImplementedError

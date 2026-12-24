@@ -1,0 +1,1 @@
+"""Offline skill registry."""

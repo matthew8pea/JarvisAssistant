@@ -1,0 +1,11 @@
+python-dotenv>=1.0.1
+requests>=2.32.3
+psutil>=6.0.0
+pyttsx3>=2.90
+pywin32>=306; platform_system == "Windows"
+comtypes>=1.4.0; platform_system == "Windows"
+sounddevice>=0.5.1
+numpy>=1.26.4
+scipy>=1.11.4
+faster-whisper>=1.1.0
+openwakeword>=0.6.0
