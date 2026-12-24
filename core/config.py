@@ -69,6 +69,9 @@ class Config:
     whisper_device: str = "auto"
     follow_up_seconds: float = 6.0
     piper_voice: str = "en_US-lessac-medium"
+    ollama_num_ctx: int = 8192
+    ptt_key: str = "F9"
+    kokoro_voice: str = "bm_george"
 
     @classmethod
     def load(cls) -> "Config":
@@ -106,6 +109,9 @@ class Config:
             mic_sample_rate=_int_env("MIC_SAMPLE_RATE", 16000),
             mic_device=os.getenv("MIC_DEVICE", "").strip(),
             mic_host_api=os.getenv("MIC_HOST_API", "").strip(),
+            ollama_num_ctx=max(2048, _int_env("OLLAMA_NUM_CTX", 8192)),
+            ptt_key=os.getenv("PTT_KEY", "").strip() or "F9",
+            kokoro_voice=os.getenv("KOKORO_VOICE", "").strip() or "bm_george",
             tts_rate=_int_env("TTS_RATE", 185),
             tts_voice=os.getenv("TTS_VOICE", "").strip(),
             history_messages=_int_env("HISTORY_MESSAGES", 12),

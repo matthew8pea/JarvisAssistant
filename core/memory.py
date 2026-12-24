@@ -10,7 +10,12 @@ from audio.phrases import normalize_text
 from skills.registry import _LEAD, _TAIL
 
 DATA = Path(__file__).resolve().parent.parent / "data"
-_ACTION = re.compile(r"\b(open|close|find|take|shut|restart|lock|play|pause|skip|note|volume|mute|timer|remind)\b", re.I)
+# The verb has to open the request (or follow "and"/"then"), so "that's pretty close" isn't a command.
+_ACTION = re.compile(
+    r"(?:^|\b(?:and|then) )(?:(?:hey|ok|okay|jarvis|please|now|can you|could you|would you|will you|"
+    r"i need you to|i want you to) )*"
+    r"(?:open|launch|start|close|find|take|shut down|restart|lock|play|pause|skip|note|make a note|"
+    r"set|turn|mute|unmute|volume|remind)\b")
 
 
 class Memory:
@@ -74,18 +79,19 @@ def needs_plan(text: str, skills) -> bool:
     """Plan for actions the model handles, not instant built-in commands."""
     normal = normalize_text(text)
     built_in = any(re.fullmatch(f"{_LEAD}(?:{t}){_TAIL}", normal) for s in skills.list_skills() for t in s.triggers)
-    return not built_in and bool(_ACTION.search(text))
+    return not built_in and bool(_ACTION.search(normal))
 
 
 def make_plan(brain, text: str) -> str:
     """A short numbered plan, or an empty string if none is needed or possible."""
     tools = "; ".join(f"{t['function']['name']}: {t['function']['description']}" for t in brain.toolbox.schemas())
     prompt = (f"Tools: {tools}\nWrite a plan of at most 4 short numbered steps for this request, "
-              f"using only those tools. Do not carry it out. If no tool is needed, reply NONE.\nRequest: {text}")
+              f"using only those tools. Do not carry it out. If it is a question or chat, "
+              f"or no tool is needed, reply NONE.\nRequest: {text}")
     try:
         reply = requests.post(f"{brain.base_url}/api/chat", timeout=brain.timeout_seconds, json={
             "model": brain.model, "stream": False, "think": False,
-            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0.1},
+            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0.1, "num_ctx": brain.num_ctx},
         })
         reply.raise_for_status()
         plan = reply.json()["message"]["content"].strip()
@@ -107,7 +113,7 @@ def learn(brain, memory: Memory, text: str) -> str:
     try:
         reply = requests.post(f"{brain.base_url}/api/chat", timeout=brain.timeout_seconds, json={
             "model": brain.model, "stream": False, "think": False,
-            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0},
+            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0, "num_ctx": brain.num_ctx},
         })
         reply.raise_for_status()
         fact = " ".join(reply.json()["message"]["content"].split())

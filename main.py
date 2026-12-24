@@ -39,7 +39,14 @@ def create_audio(config: Config):
             # does not leave an otherwise-unused speech worker running.
             listener = VoiceListener(config)
             speaker = None
-            if config.piper_voice.lower() != "off":
+            if config.kokoro_voice.lower() != "off":
+                try:
+                    from audio.kokoro_voice import KokoroSpeaker
+
+                    speaker = KokoroSpeaker(config.kokoro_voice, config.assistant_name, config.tts_rate)
+                except Exception as exc:
+                    logger.warning("Kokoro voice unavailable (%s). Using Piper.", exc)
+            if speaker is None and config.piper_voice.lower() != "off":
                 try:
                     speaker = PiperSpeaker(config.piper_voice, config.assistant_name, config.tts_rate)
                 except Exception as exc:
@@ -223,6 +230,7 @@ def main() -> None:
         history_messages=config.history_messages,
         num_predict=config.ollama_num_predict,
         timeout_seconds=config.ollama_timeout_seconds,
+        num_ctx=config.ollama_num_ctx,
     )
 
     skills = SkillRegistry()

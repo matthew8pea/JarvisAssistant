@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 
 from audio.phrases import normalize_text
+from brain.gemini import URL as GEMINI_URL
 from skills.registry import Skill
 
 STOP_WORDS = {"stop", "be quiet", "quiet", "shut up"}
@@ -125,6 +126,21 @@ def start_menu_apps() -> dict:
     return found
 
 
+def ask_gemini(jpeg: bytes, question: str) -> str:
+    picture = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    reply = requests.post(GEMINI_URL, timeout=(10, 90),
+                          headers={"Authorization": f"Bearer {os.getenv('GEMINI_API_KEY')}"},
+                          json={"model": os.getenv("GEMINI_MODEL") or "gemini-3.8-flash", "messages": [{
+                              "role": "user", "content": [
+                                  {"type": "text", "text": question},
+                                  {"type": "image_url", "image_url": {"url": picture}}]}]})
+    reply.raise_for_status()
+    text = (reply.json()["choices"][0]["message"].get("content") or "").strip()
+    if not text:
+        raise ValueError("empty reply")
+    return text
+
+
 def look_at_screen(brain, question: str) -> str:
     try:
         from PIL import ImageGrab
@@ -133,6 +149,12 @@ def look_at_screen(brain, question: str) -> str:
         image.thumbnail((1280, 1280))
         data = io.BytesIO()
         image.save(data, "JPEG")
+        if getattr(brain, "use_cloud", False) and os.getenv("GEMINI_API_KEY"):
+            try:
+                return ask_gemini(data.getvalue(), question)
+            except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                brain.notice(f"Gemini couldn't see the screen ({status or type(exc).__name__}). Using the local model.")
         model = os.getenv("VISION_MODEL", "llava")
         reply = requests.post(f"{brain.base_url}/api/chat", timeout=brain.timeout_seconds, json={
             "model": model, "stream": False, "messages": [{
