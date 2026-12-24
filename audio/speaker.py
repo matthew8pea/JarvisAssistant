@@ -27,19 +27,6 @@ class BaseSpeaker(ABC):
         raise NotImplementedError
 
 
-class ConsoleSpeaker(BaseSpeaker):
-    """Text speaker. Used when AUDIO_MODE=console, and as a voice-mode fallback."""
-
-    def __init__(self, assistant_name: str = "Jarvis") -> None:
-        self.assistant_name = assistant_name
-
-    def speak(self, text: str) -> None:
-        print(f"{self.assistant_name}: {text}")
-
-    def stop(self) -> None:
-        return None
-
-
 class Pyttsx3Speaker(BaseSpeaker):
     """Offline Windows SAPI5 TTS.
 

@@ -19,7 +19,9 @@ from core.logger import setup_logger
 from core.memory import Memory, learn, make_plan, needs_plan
 from core.settings_window import KEYS, open_settings, relaunch
 from audio.phrases import normalize_text
-from main import create_audio
+from audio.startup import create_audio
+from core.single_instance import claim
+from skills.memory import register_memory_skills
 from skills.app_volume import register_app_volume
 from skills.extras import CLIPBOARD, SCREEN, STOP_WORDS, look_at_screen, register_extras
 from skills.diagnostics import register_diagnostic_skills
@@ -139,6 +141,7 @@ class App:
                       command=lambda a=label, b=path, c=hint: self.editor(a, b, c)).pack(side="left", padx=4)
 
     def restart(self):
+        self.instance.release()  # or the new copy would think this one is still running
         relaunch()
         self.events.put(("quit",))
 
@@ -333,8 +336,7 @@ class App:
     def setup(self):
         config = self.config
         listener, speaker = create_audio(config)
-        if config.audio_mode == "voice":
-            self.mic, self.voice = listener, speaker
+        self.mic, self.voice = listener, speaker
         if self.mic:
             self.mic.recording_lock = self.bridge.recording_lock
         brain = HybridBrain(config.ollama_base_url, config.ollama_model, config.assistant_name, config.dry_run,
@@ -343,7 +345,7 @@ class App:
         skills = SkillRegistry()
         register_diagnostic_skills(skills)
         register_windows_skills(skills, dry_run=config.dry_run)
-        skills.register(Skill("remember", "Save a fact.", [r"remember (?:that )?.+"], self.remember))
+        register_memory_skills(skills, self.memory.store)
         self.assistant = JarvisAssistant(config, self.bridge, self.bridge, brain, skills)
         brain.use_cloud = self.cloud_on
         brain.is_private = lambda: bool(self.clip)
@@ -376,10 +378,6 @@ class App:
             threading.Thread(target=self.wake_loop, daemon=True).start()
         else:
             self.show("Jarvis", "Voice isn't available, so type instead. See logs/jarvis.log.")
-
-    def remember(self, text):
-        self.memory.remember(re.split(r"(?i)remember (?:that )?", text, maxsplit=1)[-1])
-        return "Okay, I'll remember that."
 
     def work(self):
         try:
@@ -482,6 +480,13 @@ class App:
 
 
 if __name__ == "__main__":
+    instance = claim()
+    if instance is None:
+        sys.exit(0)  # already running; it has been brought to the front
     window = tk.Tk()
-    App(window)
+    app = App(window)
+    app.instance = instance
+    instance.watch(lambda: app.events.put(("show",)))
     window.mainloop()
+    instance.release()
+    os._exit(0)  # the tray and audio threads must not leave a hidden copy behind

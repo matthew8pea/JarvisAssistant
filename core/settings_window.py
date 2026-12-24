@@ -1,8 +1,10 @@
 """Settings window. Saves choices to .env, which is read at startup."""
+import io
 import os
 import subprocess
 import sys
 import tkinter as tk
+from contextlib import redirect_stdout
 from pathlib import Path
 from tkinter import ttk
 
@@ -53,6 +55,19 @@ def save(values: dict, path: Path = ENV) -> None:
         os.environ[key] = value  # so a restarted Jarvis doesn't inherit the old value
 
 
+def show_microphone_test(parent):
+    from audio.diagnostics import test_microphones
+
+    report = io.StringIO()
+    with redirect_stdout(report):
+        test_microphones()
+    window = tk.Toplevel(parent)
+    window.title("Microphone test")
+    box = tk.Text(window, width=90, height=28)
+    box.insert("1.0", report.getvalue())
+    box.pack(fill="both", expand=True)
+
+
 def open_settings(root, config, restart):
     window = tk.Toplevel(root)
     window.title("Settings")
@@ -81,6 +96,8 @@ def open_settings(root, config, restart):
         save({key: box.get().strip() for key, box in boxes.items()})
         restart()
 
+    tk.Button(window, text="Test microphones", command=lambda: show_microphone_test(window)).grid(
+        row=len(rows) + 1, column=0, columnspan=2, pady=(0, 10))
     tk.Button(window, text="Save and restart", command=apply).grid(row=len(rows), column=0, columnspan=2, pady=10)
     return window
 

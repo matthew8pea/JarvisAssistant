@@ -43,22 +43,6 @@ class BaseListener(ABC):
         raise NotImplementedError
 
 
-class ConsoleListener(BaseListener):
-    """Text listener. Kept available when AUDIO_MODE=console."""
-
-    def __init__(self, assistant_name: str = "Jarvis") -> None:
-        self.assistant_name = assistant_name
-
-    def wait_for_wake_word(self) -> bool:
-        return True
-
-    def listen(self) -> str:
-        try:
-            return input(f"\nYou -> {self.assistant_name}: ").strip()
-        except EOFError:
-            return "exit"
-
-
 class VoiceListener(BaseListener):
     """Microphone listener.
 

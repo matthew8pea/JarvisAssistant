@@ -18,9 +18,9 @@ _WORDS = re.compile(r"[\w'-]+", re.UNICODE)
 
 
 class MemoryStore:
-    def __init__(self, base_dir: Path | str | None = None) -> None:
+    def __init__(self, base_dir: Path | str | None = None, data_dir: Path | None = None) -> None:
         self.base_dir = Path(base_dir) if base_dir is not None else BASE_DIR
-        self.data_dir = self.base_dir / "data"
+        self.data_dir = Path(data_dir) if data_dir else self.base_dir / "data"
         self.database = self.data_dir / "jarvis_memory.sqlite3"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._initialize()
@@ -157,6 +157,15 @@ class MemoryStore:
             memory_id = int(matches[0]["id"])
             connection.execute("DELETE FROM facts WHERE id = ?", (memory_id,))
             return f"Forgot memory item {memory_id}."
+
+    def replace_all(self, facts: list) -> None:
+        """Save what the user left in the Memory editor."""
+        cleaned = {self._clean(f).casefold(): self._clean(f) for f in facts if self._clean(f)}
+        with self._connection() as connection:
+            old = {row["fact_key"] for row in connection.execute("SELECT fact_key FROM facts")}
+            connection.executemany("DELETE FROM facts WHERE fact_key = ?", [(k,) for k in old - cleaned.keys()])
+            connection.executemany("INSERT INTO facts (fact, fact_key) VALUES (?, ?)",
+                                   [(f, k) for k, f in cleaned.items() if k not in old])
 
     def format_facts(self, limit: int = 50) -> str:
         facts = self.list_facts(limit=limit)

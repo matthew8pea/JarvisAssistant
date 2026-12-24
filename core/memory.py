@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 
 from audio.phrases import normalize_text
+from core.memory_store import MemoryStore
 from skills.registry import _LEAD, _TAIL
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -18,11 +19,34 @@ _ACTION = re.compile(
     r"set|turn|mute|unmute|volume|remind)\b")
 
 
+class _FactsEditor:
+    """Lets the Memory window edit the database like a text file."""
+
+    def __init__(self, memory) -> None:
+        self.memory = memory
+
+    def is_file(self) -> bool:
+        return True
+
+    def read_text(self, **_) -> str:
+        return "\n".join(self.memory.facts())
+
+    def write_text(self, text: str, **_) -> None:
+        self.memory.store.replace_all(text.splitlines())
+
+
 class Memory:
     def __init__(self, folder: Path = DATA) -> None:
         folder.mkdir(exist_ok=True)
         self.log = folder / "chat.jsonl"
-        self.facts_file = folder / "facts.txt"
+        self.store = MemoryStore(data_dir=folder)
+        old = folder / "facts.txt"
+        if old.is_file():  # move facts from the earlier text file, once
+            for line in old.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    self.store.remember(line)
+            old.replace(folder / "facts.txt.imported")
+        self.facts_file = _FactsEditor(self)
         self.routines_file = folder / "routines.txt"
 
     def add(self, who: str, text: str) -> None:
@@ -41,11 +65,10 @@ class Memory:
         return found
 
     def facts(self) -> list:
-        return self.facts_file.read_text(encoding="utf-8").splitlines() if self.facts_file.is_file() else []
+        return [row["fact"] for row in reversed(self.store.list_facts(limit=500))]
 
     def remember(self, fact: str) -> None:
-        with self.facts_file.open("a", encoding="utf-8") as file:
-            file.write(" ".join(fact.split()) + "\n")
+        self.store.remember(fact)
 
     def routines(self) -> dict:
         """One routine per line:  name: step; step; step"""
@@ -105,6 +128,8 @@ _PRIVATE = re.compile(r"password|passcode|\bpin\b|card number|social security|\b
 
 def learn(brain, memory: Memory, text: str) -> str:
     """Pick out one lasting fact from what the user said. Empty string if none."""
+    if re.match(r"\W*(?:jarvis\W+)?(?:remember|forget|delete|remove|show|search)\b", text, re.I):
+        return ""  # memory commands are already handled
     if _PRIVATE.search(text) or not re.search(r"\b(i|i'm|im|my)\b", text, re.I):
         return ""
     prompt = ("If this message states a lasting fact about the user (name, preference, project, "
