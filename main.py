@@ -7,11 +7,13 @@ import platform
 import sys
 from pathlib import Path
 
-from brain.ollama_brain import OllamaBrain
+from audio.diagnostics import test_microphones
+from brain.persistent_ollama import PersistentOllamaBrain
 from core.assistant import JarvisAssistant
 from core.config import Config
 from core.logger import setup_logger
 from skills.diagnostics import register_diagnostic_skills
+from skills.memory import register_memory_skills
 from skills.registry import SkillRegistry
 from skills.windows_basic import register_windows_skills
 
@@ -194,11 +196,16 @@ def _parse_args() -> argparse.Namespace:
         description="Jarvis local Windows assistant",
         epilog=(
             "Examples: python main.py --doctor | python main.py --list-microphones | "
-            "python main.py --console"
+            "python main.py --test-microphones | python main.py --console"
         ),
     )
     parser.add_argument("--doctor", action="store_true", help="check Python packages and Ollama")
     parser.add_argument("--list-microphones", action="store_true", help="show detected microphone inputs")
+    parser.add_argument(
+        "--test-microphones",
+        action="store_true",
+        help="open and read from microphone inputs to test PortAudio",
+    )
     parser.add_argument("--console", action="store_true", help="force typed input for this run")
     return parser.parse_args()
 
@@ -214,9 +221,11 @@ def main() -> None:
         raise SystemExit(_doctor(config))
     if args.list_microphones:
         raise SystemExit(_list_microphones())
+    if args.test_microphones:
+        raise SystemExit(test_microphones())
 
     listener, speaker = create_audio(config)
-    brain = OllamaBrain(
+    brain = PersistentOllamaBrain(
         base_url=config.ollama_base_url,
         model=config.ollama_model,
         assistant_name=config.assistant_name,
@@ -225,11 +234,13 @@ def main() -> None:
         num_predict=config.ollama_num_predict,
         timeout_seconds=config.ollama_timeout_seconds,
         num_ctx=config.ollama_num_ctx,
+        base_dir=BASE_DIR,
     )
 
     skills = SkillRegistry()
     register_diagnostic_skills(skills)
     register_windows_skills(skills, dry_run=config.dry_run)
+    register_memory_skills(skills, brain.memory_store)
 
     assistant = JarvisAssistant(
         config=config,

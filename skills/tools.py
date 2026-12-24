@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 from skills.windows_basic import (
     _is_windows, _spawn, media_action, open_target, search_web, speak_system_stats, user_folder,
@@ -30,6 +30,40 @@ _PROCESSES = {
     "roblox studio": "RobloxStudioBeta.exe",
 }
 _MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1}
+
+
+def _validated_web_url(value: str) -> str | None:
+    """Return a normalized HTTP(S) URL, rejecting malformed or deceptive inputs."""
+    candidate = str(value or "").strip()
+    if not candidate or any(ord(char) < 32 or char.isspace() for char in candidate):
+        return None
+    if "://" not in candidate:
+        # Do not reinterpret explicit non-web URI schemes as host names.
+        possible_scheme = candidate.split(":", 1)[0].lower()
+        if possible_scheme in {"javascript", "data", "file", "ftp", "mailto"}:
+            return None
+        candidate = "https://" + candidate
+    try:
+        parsed = urlsplit(candidate)
+        # Accessing .port also validates malformed port strings.
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return None
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    if "\\" in parsed.netloc:
+        return None
+    if parsed.port is not None and not (1 <= parsed.port <= 65535):
+        return None
+    return urlunsplit((
+        parsed.scheme.lower(),
+        parsed.netloc,
+        parsed.path or "/",
+        parsed.query,
+        parsed.fragment,
+    ))
 
 
 @dataclass
@@ -73,18 +107,22 @@ class ToolBox:
         missing = [k for k, (_, _, needed) in tool.params.items() if needed and args.get(k) in (None, "")]
         if missing:
             return f"Missing information: {', '.join(missing)}."
+        # Do not write arbitrary model arguments, notes, search terms, URLs, or
+        # private file paths into the log. The tool name is enough for auditing.
+        self.logger.info("Tool requested: %s", name)
+        if self.dry_run:
+            return f"Dry run. I would run {name}."
         if tool.confirm:
             question = tool.confirm.format(**{k: args.get(k, "") for k in tool.params})
             if not self.ask(question):
                 return "The user did not give permission, so nothing was done."
-        self.logger.info("Tool %s %s", name, args)
-        if self.dry_run:
-            return f"Dry run. I would run {name}."
         try:
             return tool.run(args)
-        except Exception as exc:
+        except Exception:
+            # Keep the detailed exception in the local log, but do not echo
+            # potentially sensitive paths or argument content into the chat.
             self.logger.exception("Tool %s failed.", name)
-            return f"That did not work: {exc}"
+            return "That action failed. Check the local Jarvis log for details."
 
     # --- individual tools -------------------------------------------------
     def _user_apps(self) -> dict:
@@ -131,11 +169,9 @@ class ToolBox:
         )
 
     def _open_website(self, args: dict) -> str:
-        url = str(args["url"]).strip()
-        if "://" not in url:
-            url = f"https://{url}"
-        if urlparse(url).scheme not in {"http", "https"}:
-            return "I only open web addresses."
+        url = _validated_web_url(str(args.get("url", "")))
+        if not url:
+            return "I couldn't open that address. Use a valid HTTP or HTTPS web address."
         webbrowser.open(url)
         return f"Opened {url}."
 
