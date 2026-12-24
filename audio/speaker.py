@@ -2,6 +2,17 @@ import logging
 import queue
 import threading
 from abc import ABC, abstractmethod
+from pathlib import Path
+
+from brain.sanitize import sanitize_for_speech
+
+
+def _speech_text(shown: str) -> str:
+    """What to say aloud for a reply shown on screen."""
+    spoken = sanitize_for_speech(shown)
+    if "```" in shown:
+        spoken = f"{spoken} The code is on screen.".strip()
+    return spoken
 
 
 class BaseSpeaker(ABC):
@@ -143,16 +154,71 @@ class Pyttsx3Speaker(BaseSpeaker):
                 self.logger.debug("TTS stop request failed.", exc_info=True)
 
     def speak(self, text: str) -> None:
-        cleaned = " ".join((text or "").split())
-        if not cleaned:
+        shown = (text or "").strip()
+        if not shown:
             return
-        print(f"{self.assistant_name}: {cleaned}", flush=True)
+        print(f"{self.assistant_name}: {shown}", flush=True)
+        spoken = _speech_text(shown)
+        if not spoken:
+            return
         done = threading.Event()
         self._stop_flag.clear()
-        self._queue.put((cleaned, done))
+        self._queue.put((spoken, done))
         done.wait()
 
     def stop(self) -> None:
         # Let the SAPI callback stop the engine on its owning worker thread.
         # Calling engine.stop() from the main thread is not thread-safe.
+        self._stop_flag.set()
+
+
+class PiperSpeaker(BaseSpeaker):
+    """Offline neural voice. The voice file is downloaded into models/ once."""
+
+    def __init__(self, voice: str, assistant_name: str = "Jarvis", rate: int = 185) -> None:
+        import sounddevice as sd
+        from piper_tts import PiperVoice, SynthesisConfig
+        from piper_tts.download_voices import download_voice
+
+        folder = Path(__file__).resolve().parent.parent / "models"
+        model = folder / f"{voice}.onnx"
+        if not model.is_file() or not Path(f"{model}.json").is_file():
+            logging.getLogger("jarvis.speaker").info("Downloading the voice %s.", voice)
+            folder.mkdir(exist_ok=True)
+            download_voice(voice, folder, force_redownload=True)
+        self._sd = sd
+        self._voice = PiperVoice.load(model)
+        # TTS_RATE 185 is normal speed; a bigger number talks faster.
+        self._settings = SynthesisConfig(length_scale=185 / max(60, rate))
+        self.assistant_name = assistant_name
+        self._stop_flag = threading.Event()
+        self._lock = threading.Lock()  # replies and timer alerts take turns
+
+    def speak(self, text: str) -> None:
+        shown = (text or "").strip()
+        if not shown:
+            return
+        print(f"{self.assistant_name}: {shown}", flush=True)
+        spoken = _speech_text(shown)
+        if not spoken:
+            return
+        with self._lock:
+            self._stop_flag.clear()
+            for chunk in self._voice.synthesize(spoken, syn_config=self._settings):
+                if self._stop_flag.is_set():
+                    return
+                self._play(chunk)
+
+    def _play(self, chunk) -> None:
+        audio = chunk.audio_float_array.reshape(-1, chunk.sample_channels)
+        step = chunk.sample_rate // 10  # check for an interrupt every 0.1 s
+        with self._sd.OutputStream(
+            samplerate=chunk.sample_rate, channels=chunk.sample_channels, dtype="float32"
+        ) as stream:
+            for start in range(0, len(audio), step):
+                if self._stop_flag.is_set():
+                    return
+                stream.write(audio[start : start + step])
+
+    def stop(self) -> None:
         self._stop_flag.set()

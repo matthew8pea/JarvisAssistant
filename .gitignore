@@ -8,3 +8,5 @@ models/
 *.wav
 *.tmp
 .DS_Store
+
+apps.json

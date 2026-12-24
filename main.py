@@ -23,6 +23,7 @@ VOICE_PACKAGES = {
     "faster_whisper": "faster-whisper",
     "openwakeword": "openwakeword",
     "pyttsx3": "pyttsx3",
+    "piper_tts": "piper-tts",
 }
 
 
@@ -32,16 +33,23 @@ def create_audio(config: Config):
     if config.audio_mode == "voice":
         try:
             from audio.listener import VoiceListener
-            from audio.speaker import Pyttsx3Speaker
+            from audio.speaker import PiperSpeaker, Pyttsx3Speaker
 
             # Validate the microphone first so a missing audio package/device
             # does not leave an otherwise-unused speech worker running.
             listener = VoiceListener(config)
-            speaker = Pyttsx3Speaker(
-                assistant_name=config.assistant_name,
-                rate=config.tts_rate,
-                voice_contains=config.tts_voice,
-            )
+            speaker = None
+            if config.piper_voice.lower() != "off":
+                try:
+                    speaker = PiperSpeaker(config.piper_voice, config.assistant_name, config.tts_rate)
+                except Exception as exc:
+                    logger.warning("Piper voice unavailable (%s). Using the Windows voice.", exc)
+            if speaker is None:
+                speaker = Pyttsx3Speaker(
+                    assistant_name=config.assistant_name,
+                    rate=config.tts_rate,
+                    voice_contains=config.tts_voice,
+                )
             return listener, speaker
         except Exception as exc:
             install_command = f'"{sys.executable}" -m pip install -r "{BASE_DIR / "requirements.txt"}"'
@@ -132,7 +140,7 @@ def _doctor(config: Config) -> int:
         available = importlib.util.find_spec(module) is not None
         state = "installed" if available else "MISSING"
         print(f"  {distribution:<18} {state}")
-        if not available and module != "openwakeword":
+        if not available and module not in {"openwakeword", "piper_tts"}:
             missing.append(distribution)
 
     if missing:

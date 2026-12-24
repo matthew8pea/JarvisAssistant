@@ -7,5 +7,10 @@ comtypes>=1.4.0; platform_system == "Windows"
 sounddevice>=0.5.1
 numpy>=1.26.4
 scipy>=1.11.4
-faster-whisper>=1.1.0
+faster-whisper>=1.2.1
 openwakeword>=0.6.0
+nvidia-cublas-cu12; platform_system == "Windows"
+nvidia-cudnn-cu12==9.*; platform_system == "Windows"
+piper-tts>=1.9
+pillow>=10.0
+ddgs>=9.0

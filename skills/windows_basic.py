@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import subprocess
 import webbrowser
 from datetime import datetime, timedelta
@@ -32,15 +33,27 @@ _OPEN_TARGETS = (
 
 _MEDIA_PHRASES = (
     ("lock the computer", "lock"),
+    ("lock my computer", "lock"),
+    ("lock the pc", "lock"),
     ("lock my pc", "lock"),
     ("lock the screen", "lock"),
+    ("lock my screen", "lock"),
     ("lock workstation", "lock"),
+    ("lock the workstation", "lock"),
     ("turn up the volume", "up"),
+    ("turn the volume up", "up"),
     ("volume up", "up"),
     ("turn down the volume", "down"),
+    ("turn the volume down", "down"),
     ("volume down", "down"),
     ("unmute", "unmute"),
+    ("unmute the volume", "unmute"),
+    ("unmute the sound", "unmute"),
+    ("unmute the computer", "unmute"),
     ("mute", "mute"),
+    ("mute the volume", "mute"),
+    ("mute the sound", "mute"),
+    ("mute the computer", "mute"),
 )
 
 _VK = {
@@ -293,23 +306,13 @@ def _perform_media(kind: str) -> None:
 def extract_search_query(text: str) -> str:
     """Extract a query only from explicit search-style commands."""
     original = (text or "").strip()
-    lowered = original.lower()
-    prefixes = (
-        "search the web for ",
-        "search the internet for ",
-        "search online for ",
-        "search google for ",
-        "google search for ",
-        "can you search for ",
-        "please search for ",
-        "search for ",
-        "look up ",
-        "find online ",
+    match = re.match(
+        r"(?:(?:hey|ok|okay|jarvis|please|can you|could you|would you|will you)[,\s]+)*"
+        r"(?:search(?: the web| the internet| online| google)? for|google search for|open a search for|look up|find online) +(.+)",
+        original,
+        re.IGNORECASE,
     )
-    for prefix in prefixes:
-        if lowered.startswith(prefix):
-            return original[len(prefix):].strip(" .?!")
-    return ""
+    return match.group(1).strip(" .?!") if match else ""
 
 
 def search_web(text: str, dry_run: bool = False) -> str:
@@ -332,7 +335,10 @@ def _help_response(_: str) -> str:
         "report CPU, memory, disk space, battery, and uptime, open Notepad, Calculator, Chrome, "
         "your default browser, File Explorer, Task Manager, Settings, Control Panel, Downloads, "
         "Google, or YouTube, "
-        "search the web in your browser, control volume, and lock the workstation. "
+        "search the web and read you the answer, control volume, lock the workstation, "
+        "set timers and reminders, and forget our recent conversation. "
+        "Ask in your own words and I can also open websites, control playback, take screenshots, "
+        "keep notes and find files. I ask before locking, closing apps, shutting down or restarting. "
         "Say or type 'help' to hear this list again."
     )
 
@@ -355,17 +361,8 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
             name="clock",
             description="Speak the current local time and date.",
             triggers=[
-                "what time",
-                "current time",
-                "the time",
-                "whats the time",
-                "what is the time",
-                "what date",
-                "current date",
-                "whats the date",
-                "what is the date",
-                "todays date",
-                "what day",
+                r"(?:what(?:s| is)? )?(?:the |current |todays )?(?:time|date|day)"
+                r"(?: and (?:the )?(?:time|date|day))?(?: is it| it is)?(?: today| right now)?",
             ],
             handler=_clock,
         )
@@ -375,12 +372,8 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
             name="system_stats",
             description="Report CPU, memory, and battery if present.",
             triggers=[
-                "system stats",
-                "cpu usage",
-                "memory usage",
-                "battery status",
-                "how much ram",
-                "computer status",
+                r"(?:(?:what(?:s| is)) )?(?:my |the )?(?:system stats|cpu usage|memory usage|battery status|computer status)",
+                r"how much ram(?: am i using| is being used| is used)?",
             ],
             handler=_stats,
         )
@@ -389,7 +382,9 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
         Skill(
             name="open_app",
             description="Open an allowlisted Windows app or site.",
-            triggers=["open"],
+            triggers=[
+                r"open(?: up)?(?: (?:the|my|a|an))? (?:" + "|".join(_OPEN_TARGETS) + r")(?: app| application)?",
+            ],
             handler=_open,
         )
     )
@@ -397,18 +392,7 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
         Skill(
             name="media_control",
             description="Volume keys or lock the workstation. No files are touched.",
-            triggers=[
-                "volume up",
-                "volume down",
-                "turn up the volume",
-                "turn down the volume",
-                "mute",
-                "unmute",
-                "lock the computer",
-                "lock my pc",
-                "lock the screen",
-                "lock workstation",
-            ],
+            triggers=[phrase for phrase, _ in _MEDIA_PHRASES],
             handler=_media,
         )
     )
@@ -417,7 +401,7 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
         Skill(
             name="help",
             description="List built-in commands and assistant capabilities.",
-            triggers=["what can you do", "list commands", "help", "show commands"],
+            triggers=["help", "help me", "what can you do", "list commands", "show commands"],
             handler=_help_response,
         )
     )
@@ -426,9 +410,7 @@ def register_windows_skills(registry: SkillRegistry, dry_run: bool = False) -> N
             name="web_search",
             description="Open a browser search for a user-provided query.",
             triggers=[
-                "search the web for", "search the internet for", "search online for",
-                "search google for", "google search for", "can you search for",
-                "please search for", "search for", "look up", "find online",
+                r"(?:search google for|google search for|open a search for) .+",
             ],
             handler=lambda text: search_web(text, dry_run=dry_run),
         )

@@ -1,4 +1,5 @@
 import logging
+import threading
 
 from audio.listener import BaseListener, ConsoleListener
 from audio.phrases import normalize_text
@@ -6,8 +7,12 @@ from audio.speaker import BaseSpeaker, ConsoleSpeaker
 from brain.base import BaseBrain
 from core.config import Config
 from core.state import AssistantState
-from skills.registry import SkillRegistry
+from skills.registry import Skill, SkillRegistry
+from skills.tools import ToolBox
+from skills.timers import TimerManager, register_timer_skills
 
+_DONE_WORDS = {"never mind", "nevermind", "thats all", "thanks", "thank you", "no thanks"}
+_YES_WORDS = {"yes", "yes please", "yeah", "yep", "confirm", "do it", "yes do it", "go ahead"}
 _EXIT_WORDS = {"exit", "quit", "shutdown", "goodbye", "good bye", "stop listening"}
 
 
@@ -27,6 +32,87 @@ class JarvisAssistant:
         self.skills = skills
         self.state = AssistantState.IDLE
         self.logger = logging.getLogger("jarvis.assistant")
+        self.timers = TimerManager(self._announce)
+        register_timer_skills(skills, self.timers)
+        self._stop_watching = lambda: None
+        brain.toolbox = ToolBox(self.timers, self._confirm, dry_run=config.dry_run)
+        skills.register(
+            Skill(
+                name="forget",
+                description="Clear the recent conversation.",
+                triggers=[r"forget (?:that|everything|this conversation)", r"clear (?:your )?memory", r"new conversation"],
+                handler=self._forget,
+            )
+        )
+
+    def _forget(self, _: str) -> str:
+        self.brain.clear_memory()
+        return "Okay, I've cleared our recent conversation."
+
+    def _confirm(self, action: str) -> bool:
+        """Ask before a big action. Only a clear yes counts."""
+        self._stop_watching()  # free the microphone for the answer
+        self.speaker.speak(f"Do you want me to {action}? Say yes to confirm.")
+        expect = getattr(self.listener, "expect_follow_up", None)
+        if expect is not None:
+            expect()
+        name = normalize_text(self.config.assistant_name)
+        words = normalize_text(self.listener.listen() or "").split()
+        allowed = " ".join(w for w in words if w != name) in _YES_WORDS
+        if not allowed:
+            self.speaker.speak("Okay, I won't.")
+        return allowed
+
+    def _announce(self, message: str) -> None:
+        """Speak a timer or reminder from its background thread."""
+        try:
+            self.speaker.speak(message)
+        except Exception:
+            self.logger.exception("Could not announce: %s", message)
+
+    def _respond(self, user_text: str) -> None:
+        """Answer one request, speaking model replies as they arrive."""
+        interrupted = threading.Event()
+        done = threading.Event()
+
+        def interrupt() -> None:
+            interrupted.set()
+            self.speaker.stop()
+
+        watcher = None
+        watch = getattr(self.listener, "watch_for_interrupt", None)
+        if watch is not None:
+            watcher = threading.Thread(target=watch, args=(done, interrupt), daemon=True)
+
+        def stop_watching() -> None:
+            done.set()
+            if watcher is not None and watcher.is_alive():
+                watcher.join(timeout=2)
+
+        self._stop_watching = stop_watching
+
+        spoke = False
+
+        def say(chunk: str) -> bool:
+            nonlocal spoke
+            if interrupted.is_set():
+                return False
+            self._set_state(AssistantState.SPEAKING)
+            if watcher is not None and not spoke and not done.is_set():
+                watcher.start()
+            spoke = True
+            self.speaker.speak(chunk)
+            return not interrupted.is_set()
+
+        try:
+            reply = self.skills.match_and_run(user_text)
+            if reply is None:
+                reply = self.brain.think(user_text, on_chunk=say)
+            if not spoke:
+                say(reply)
+        finally:
+            stop_watching()
+            self._stop_watching = lambda: None
 
     def _set_state(self, new_state: AssistantState) -> None:
         self.state = new_state
@@ -89,6 +175,9 @@ class JarvisAssistant:
 
                 self._set_state(AssistantState.LISTENING)
                 user_text = self.listener.listen()
+                follow_up = getattr(self.listener, "was_follow_up", False)
+                if follow_up and normalize_text(user_text or "") in _DONE_WORDS | {""}:
+                    continue  # quietly go back to waiting for the wake word
                 if not user_text:
                     if self.config.audio_mode == "voice":
                         self._set_state(AssistantState.SPEAKING)
@@ -102,11 +191,10 @@ class JarvisAssistant:
                     break
 
                 self._set_state(AssistantState.THINKING)
-                skill_response = self.skills.match_and_run(user_text)
-                reply = skill_response if skill_response is not None else self.brain.think(user_text)
-
-                self._set_state(AssistantState.SPEAKING)
-                self.speaker.speak(reply)
+                self._respond(user_text)
+                expect = getattr(self.listener, "expect_follow_up", None)
+                if expect is not None:
+                    expect()
 
             except KeyboardInterrupt:
                 self.logger.info("Keyboard interrupt received.")

@@ -24,7 +24,7 @@ ollama pull llama3.2
 
 4. Say **hey jarvis**, wait for the listening indicator/beep, then speak a command. Use `help` to hear available built-in commands.
 
-The first voice run may download the openWakeWord model and faster-whisper `base.en` model. This can take time and requires internet access. The downloaded models are reused on later runs.
+The first voice run may download the openWakeWord model and faster-whisper `small.en` model. This can take time and requires internet access. The downloaded models are reused on later runs.
 
 ## Manual PowerShell setup
 
@@ -91,7 +91,10 @@ Edit `.env` to change settings. Important options:
 | `WAKE_WORD` | `hey jarvis` | Phrase used to wake the assistant |
 | `WAKE_ENGINE` | `auto` | `auto`, `openwakeword`, or `whisper` |
 | `WAKE_THRESHOLD` | `0.5` | Wake-word confidence threshold |
-| `WHISPER_MODEL` | `base.en` | Speech-recognition model size |
+| `FOLLOW_UP_SECONDS` | `6` | Listening time after a reply without the wake word; `0` turns it off |
+| `PIPER_VOICE` | `en_US-lessac-medium` | Neural voice; `off` uses the Windows voice |
+| `WHISPER_DEVICE` | `auto` | `auto` tries the NVIDIA GPU first; `cpu` skips it |
+| `WHISPER_MODEL` | `small.en` | Speech-recognition model size |
 | `MIC_DEVICE` | blank | Automatic input, or a specific device number/name fragment |
 | `MIC_HOST_API` | blank | Automatic Windows audio backend, or a host API name such as `Windows WASAPI` |
 | `MIC_SAMPLE_RATE` | `16000` | Preferred capture rate for non-WASAPI inputs; WASAPI tries the Windows native rate first |
@@ -125,3 +128,13 @@ If a different model is installed, set `OLLAMA_MODEL` to its exact name in `.env
 - The assistant does not use paid AI APIs. The `GEMINI_API_KEY` and `OPENAI_API_KEY` values are placeholders for possible future integrations only.
 #   J a r v i s A s s i s t a n t  
  
+
+## Web answers
+
+Say "search for ..." or "look up ..." and Jarvis reads the top search results (through the `ddgs` library) and summarizes them with your local model, printing the source links. It reads the result snippets, not whole pages. Say "search Google for ..." to open the browser instead. Your search words are sent to outside search engines.
+
+## Tools
+
+Ask in your own words and the local model can open apps and websites, search the web, control volume and playback, take screenshots, keep notes, find and open documents, and set timers. It asks for a yes before it locks the PC, closes an app, shuts down or restarts. It has no tool for running commands or deleting files.
+
+To add your own apps, copy `apps.example.json` to `apps.json` and edit it.

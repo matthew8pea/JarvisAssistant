@@ -56,10 +56,11 @@ class CommandCapture:
         ordered = sorted(self._noise_samples)
         self.noise_rms = ordered[len(ordered) // 2]
 
-    def feed(self, rms: float) -> str:
+    def feed(self, rms: float, speech: "bool | None" = None) -> str:
         self.total_frames += 1
         frame_s = self.frame_seconds
-        is_speech = rms >= self.threshold()
+        # A speech detector's answer wins; loudness is the fallback.
+        is_speech = rms >= self.threshold() if speech is None else speech
 
         if not self.started:
             if is_speech:

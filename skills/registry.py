@@ -1,7 +1,12 @@
 from dataclasses import dataclass, field
+import re
 from typing import Callable, Dict, List, Optional
 
-from audio.phrases import contains_phrase, normalize_text
+from audio.phrases import normalize_text
+
+# Polite words allowed around a command. Anything else means it isn't a command.
+_LEAD = r"(?:(?:hey|ok|okay|jarvis|please|can you|could you|would you|will you|tell me|show me|show|check|run a|run) )*"
+_TAIL = r"(?: (?:please|for me|now|jarvis|thanks|thank you))*"
 
 
 @dataclass
@@ -24,17 +29,15 @@ class SkillRegistry:
         return list(self._skills.values())
 
     def match_and_run(self, user_input: str) -> Optional[str]:
-        """Run the skill with the longest matching trigger, if any."""
+        """Run a skill only when the whole input is one of its commands.
+
+        Each trigger is a regular expression matched against normalized text.
+        """
         normalized = normalize_text(user_input)
         if not normalized:
             return None
-        best: Optional[Skill] = None
-        best_len = -1
         for skill in self._skills.values():
             for trigger in skill.triggers:
-                if contains_phrase(normalized, trigger) and len(normalize_text(trigger)) > best_len:
-                    best = skill
-                    best_len = len(normalize_text(trigger))
-        if best is None:
-            return None
-        return best.handler(user_input)
+                if re.fullmatch(f"{_LEAD}(?:{trigger}){_TAIL}", normalized):
+                    return skill.handler(user_input)
+        return None

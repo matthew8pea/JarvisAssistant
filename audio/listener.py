@@ -1,7 +1,9 @@
 import logging
 import math
+import os
 import sys
 from abc import ABC, abstractmethod
+from collections import deque
 from pathlib import Path
 
 from audio.phrases import contains_phrase, strip_phrase
@@ -14,6 +16,18 @@ _OWW_MODELS = {
     "alexa": "alexa",
 }
 _WAKE_FRAME = 1280
+
+
+def _add_cuda_dlls() -> None:
+    """Let Windows find the CUDA libraries that pip installed."""
+    if not hasattr(os, "add_dll_directory"):
+        return
+    for root in sys.path:
+        for library in ("cublas", "cudnn"):
+            folder = Path(root).resolve() / "nvidia" / library / "bin"
+            if folder.is_dir():
+                os.add_dll_directory(str(folder))
+                os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 class BaseListener(ABC):
@@ -59,6 +73,9 @@ class VoiceListener(BaseListener):
         self.logger = logging.getLogger("jarvis.listener")
         self._prefill = ""
         self._indicated = False
+        self._interrupted = False
+        self._follow_up = False
+        self.was_follow_up = False
         self._whisper = None
 
         # Give a precise repair command when this process uses the wrong Python
@@ -82,6 +99,7 @@ class VoiceListener(BaseListener):
         self.device, self.capture_rate, self.channels, self.host_api = self._select_working_input()
         self.frame_samples = max(160, int(round(self.capture_rate * 0.08)))
         self._wake = self._load_wake_model()
+        self._detector = self._load_detector()
         self.logger.info(
             "Microphone ready: device %s via %s, %s Hz, %s channel(s), frame %s samples, wake engine %s.",
             self.device,
@@ -93,6 +111,15 @@ class VoiceListener(BaseListener):
         )
 
     def wait_for_wake_word(self) -> bool:
+        if self._interrupted:
+            # The wake word was already said to cut off the last reply.
+            self._interrupted = False
+            self._follow_up = False
+            return True
+        if self._follow_up:
+            print(f"\n[{self.config.assistant_name}] Listening for a follow-up.", flush=True)
+            self._indicated = True
+            return True
         if self._wake is not None:
             heard = self._wait_openwakeword()
         else:
@@ -104,6 +131,7 @@ class VoiceListener(BaseListener):
         return True
 
     def listen(self) -> str:
+        self.was_follow_up, self._follow_up = self._follow_up, False
         prefill = self._prefill.strip()
         self._prefill = ""
         if prefill:
@@ -113,7 +141,8 @@ class VoiceListener(BaseListener):
         if not self._indicated:
             self._ready_indicator()
         self._indicated = False
-        audio = self._record_utterance(forever=False)
+        wait = self.config.follow_up_seconds if self.was_follow_up else None
+        audio = self._record_utterance(forever=False, start_timeout=wait)
         if audio is None or audio.size == 0:
             return ""
         text = self._transcribe(audio)
@@ -420,22 +449,67 @@ class VoiceListener(BaseListener):
             self.logger.info("Wake phrase detected.")
             return True
 
-    def _record_utterance(self, forever: bool):
+    def watch_for_interrupt(self, done, on_wake) -> None:
+        """While Jarvis talks, call on_wake if the wake word is heard.
+
+        Needs openWakeWord. Returns when done is set or the wake word fires.
+        """
+        if self._wake is None:
+            return
+        try:
+            if hasattr(self._wake, "reset"):
+                self._wake.reset()
+            with self._open_stream() as stream:
+                while not done.is_set():
+                    scores = self._wake.predict(self._wake_frame(self._read_frame(stream)))
+                    if max((float(v) for v in scores.values()), default=0.0) >= self.config.wake_threshold:
+                        self.logger.info("Interrupted by the wake word.")
+                        self._interrupted = True
+                        on_wake()
+                        return
+        except Exception:
+            self.logger.warning("Could not listen for interruptions.", exc_info=True)
+
+    def expect_follow_up(self) -> None:
+        """Take the next command without the wake word, for a few seconds."""
+        self._follow_up = self.config.follow_up_seconds > 0
+
+    def _load_detector(self):
+        try:
+            from audio.speech_detector import SileroDetector
+
+            return SileroDetector()
+        except Exception as exc:
+            self.logger.warning("Speech detector unavailable (%s). Using loudness instead.", exc)
+            return None
+
+    def _record_utterance(self, forever: bool, start_timeout: "float | None" = None):
         vad = VadConfig(
             sample_rate=self.capture_rate,
             frame_samples=self.frame_samples,
             silence_timeout=self.config.mic_silence_timeout,
-            speech_start_timeout=3600.0 if forever else self.config.mic_start_timeout,
+            speech_start_timeout=3600.0 if forever else (start_timeout or self.config.mic_start_timeout),
             max_command_seconds=self.config.mic_max_command_seconds,
         )
         capture = CommandCapture(vad)
         chunks: list = []
+        # Audio from just before speech is detected, so soft first sounds aren't cut off.
+        preroll: deque = deque(maxlen=5)
+        detector = getattr(self, "_detector", None)
+        if detector is not None:
+            detector.reset()
         with self._open_stream() as stream:
             while True:
                 mono = self._read_frame(stream)
-                decision = capture.feed(rms_energy(mono))
+                speech = None if detector is None else detector.is_speech(self._to_16k(mono))
+                decision = capture.feed(rms_energy(mono), speech)
                 if capture.started:
+                    if not chunks:
+                        chunks.extend(preroll)
+                        preroll.clear()
                     chunks.append(mono.copy())
+                else:
+                    preroll.append(mono.copy())
                 if decision == "false_start":
                     chunks.clear()
                 elif decision == "timeout_no_speech":
@@ -499,17 +573,40 @@ class VoiceListener(BaseListener):
     def _get_whisper(self):
         if self._whisper is None:
             self.logger.info("Loading faster-whisper '%s'. The first run downloads it.", self.config.whisper_model)
+            _add_cuda_dlls()
             from faster_whisper import WhisperModel
 
+            wanted = getattr(self.config, "whisper_device", "auto")
+            if wanted != "cpu":
+                try:
+                    model = WhisperModel(self.config.whisper_model, device="cuda", compute_type="int8_float16")
+                    # Missing CUDA libraries only show up on first use, so try it now.
+                    segments, _ = model.transcribe(self._np.zeros(16000, dtype=self._np.float32), language="en")
+                    list(segments)
+                    self._whisper = model
+                    self.logger.info("Speech recognition is running on the GPU.")
+                    return model
+                except Exception as exc:
+                    self.logger.warning("GPU speech recognition failed (%s). Using the CPU.", exc)
             self._whisper = WhisperModel(self.config.whisper_model, device="cpu", compute_type="int8")
+            self.logger.info("Speech recognition is running on the CPU.")
         return self._whisper
 
     def _transcribe(self, audio) -> str:
+        # Boost quiet microphones (at most 10x) before recognition.
+        peak = float(self._np.max(self._np.abs(audio))) if audio.size else 0.0
+        if 0 < peak < 0.5:
+            audio = audio * min(10.0, 0.5 / peak)
         segments, _info = self._get_whisper().transcribe(
             audio,
             language="en",
             vad_filter=True,
-            beam_size=1,
+            beam_size=5,
+            # Words Whisper should expect to hear.
+            initial_prompt=(
+                f"{self.config.assistant_name}, open Chrome, Notepad, YouTube. "
+                "Volume up, mute, set a timer, remind me."
+            ),
             condition_on_previous_text=False,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()

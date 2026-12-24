@@ -8,6 +8,6 @@ class BaseBrain(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def think(self, user_input: str) -> str:
-        """Generate a response from the AI backend."""
+    def think(self, user_input: str, on_chunk=None) -> str:
+        """Generate a reply. If on_chunk is given, stream to it; False means stop."""
         raise NotImplementedError

@@ -66,6 +66,9 @@ class Config:
     history_messages: int
     ollama_num_predict: int
     ollama_timeout_seconds: int = 180
+    whisper_device: str = "auto"
+    follow_up_seconds: float = 6.0
+    piper_voice: str = "en_US-lessac-medium"
 
     @classmethod
     def load(cls) -> "Config":
@@ -93,7 +96,10 @@ class Config:
             wake_word=os.getenv("WAKE_WORD", "hey jarvis").strip() or "hey jarvis",
             wake_engine=wake_engine,
             wake_threshold=_float_env("WAKE_THRESHOLD", 0.5),
-            whisper_model=os.getenv("WHISPER_MODEL", "base.en").strip() or "base.en",
+            follow_up_seconds=max(0.0, _float_env("FOLLOW_UP_SECONDS", 6.0)),
+            piper_voice=os.getenv("PIPER_VOICE", "").strip() or "en_US-lessac-medium",
+            whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto",
+            whisper_model=os.getenv("WHISPER_MODEL", "small.en").strip() or "small.en",
             mic_silence_timeout=_float_env("MIC_SILENCE_TIMEOUT", 1.2),
             mic_start_timeout=_float_env("MIC_START_TIMEOUT", 7.0),
             mic_max_command_seconds=_float_env("MIC_MAX_COMMAND_SECONDS", 18.0),
