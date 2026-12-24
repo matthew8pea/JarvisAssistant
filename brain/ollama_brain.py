@@ -266,9 +266,14 @@ class OllamaBrain(BaseBrain):
         return "".join(streamed)
 
     def _token_limit(self, text: str) -> int:
-        """Allow longer replies for code so it isn't cut off mid-program."""
-        wants_code = re.search(r"\b(code|script|function|program)\b", text, re.IGNORECASE)
-        return max(self.num_predict, 1000) if wants_code else self.num_predict
+        """Allow longer replies when asked, so they aren't cut off halfway."""
+        wants_long = re.search(
+            r"\b(code|script|function|program|explain|story|essay|recipe|list|steps|write|"
+            r"detail|details|detailed|how (?:do|can|to))\b",
+            text,
+            re.IGNORECASE,
+        )
+        return max(self.num_predict, 1000) if wants_long else self.num_predict
 
     def _remove_last_user_message(self) -> None:
         if self._history and self._history[-1]["role"] == "user":
@@ -278,6 +283,8 @@ class OllamaBrain(BaseBrain):
         self._history.append({"role": role, "content": content})
         if len(self._history) > self._max_messages:
             self._history = self._history[-self._max_messages :]
+        while self._history and self._history[0]["role"] != "user":
+            self._history.pop(0)  # never keep a reply without its question
 
     def clear_memory(self) -> None:
         """Clear recent chat history without changing the configured model."""

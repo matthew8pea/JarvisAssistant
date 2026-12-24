@@ -2,6 +2,7 @@ import logging
 import math
 import os
 import sys
+import threading
 from abc import ABC, abstractmethod
 from collections import deque
 from pathlib import Path
@@ -77,6 +78,7 @@ class VoiceListener(BaseListener):
         self._follow_up = False
         self.was_follow_up = False
         self._whisper = None
+        self.recording_lock = threading.Lock()  # held while a command is recorded
 
         # Give a precise repair command when this process uses the wrong Python
         # environment. The interpreter path matters more than the package name.
@@ -142,7 +144,8 @@ class VoiceListener(BaseListener):
             self._ready_indicator()
         self._indicated = False
         wait = self.config.follow_up_seconds if self.was_follow_up else None
-        audio = self._record_utterance(forever=False, start_timeout=wait)
+        with self.recording_lock:
+            audio = self._record_utterance(forever=False, start_timeout=wait)
         if audio is None or audio.size == 0:
             return ""
         text = self._transcribe(audio)

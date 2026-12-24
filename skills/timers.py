@@ -43,14 +43,18 @@ class TimerManager:
         match = re.search(_DURATION, normalized) or re.search(
             rf"(?P<amount>{_AMOUNT}) (?P<unit>second|minute|hour) timer", normalized
         )
+        # For reminders the time is the "in ..." part, not any number inside the task.
+        polite = r"(?: (?:please|thanks|thank you|jarvis))*"
+        before = re.search(rf"remind me in {_DURATION} to (?P<task>.+?){polite}$", normalized)
+        after = re.search(rf"remind me to (?P<task>.+) in {_DURATION}{polite}$", normalized)
+        task = before or after
+        match = task or match
         raw = match["amount"]
         amount = int(raw) if raw.isdigit() else _WORDS[raw]
         unit = match["unit"].rstrip("s")
         length = f"{amount} {unit}{'' if amount == 1 else 's'}"
-        task = re.search(rf"remind me (?:in {_PLAIN} )?to (.+)", normalized)
         if task:
-            what = re.sub(rf" in {_PLAIN}.*$", "", task[1])
-            what = re.sub(r"(?: (?:please|thanks|thank you|jarvis))+$", "", what)
+            what = task["task"]
             self.start(amount * _SECONDS[unit], f"Reminder: {what}.")
             return f"Okay, I'll remind you in {length}."
         self.start(amount * _SECONDS[unit], f"Your {length} timer is done.")

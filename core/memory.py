@@ -1,0 +1,120 @@
+"""Saved conversations and facts, plus planning before actions."""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+import requests
+
+from audio.phrases import normalize_text
+from skills.registry import _LEAD, _TAIL
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+_ACTION = re.compile(r"\b(open|close|find|take|shut|restart|lock|play|pause|skip|note|volume|mute|timer|remind)\b", re.I)
+
+
+class Memory:
+    def __init__(self, folder: Path = DATA) -> None:
+        folder.mkdir(exist_ok=True)
+        self.log = folder / "chat.jsonl"
+        self.facts_file = folder / "facts.txt"
+        self.routines_file = folder / "routines.txt"
+
+    def add(self, who: str, text: str) -> None:
+        with self.log.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({"when": f"{datetime.now():%Y-%m-%d %H:%M}", "who": who, "text": text}) + "\n")
+
+    def entries(self) -> list:
+        if not self.log.is_file():
+            return []
+        found = []
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            try:
+                found.append(json.loads(line))
+            except ValueError:
+                pass  # a half-written line from a crash
+        return found
+
+    def facts(self) -> list:
+        return self.facts_file.read_text(encoding="utf-8").splitlines() if self.facts_file.is_file() else []
+
+    def remember(self, fact: str) -> None:
+        with self.facts_file.open("a", encoding="utf-8") as file:
+            file.write(" ".join(fact.split()) + "\n")
+
+    def routines(self) -> dict:
+        """One routine per line:  name: step; step; step"""
+        found = {}
+        if self.routines_file.is_file():
+            for line in self.routines_file.read_text(encoding="utf-8").splitlines():
+                name, _, steps = line.partition(":")
+                steps = [s.strip() for s in steps.split(";") if s.strip()]
+                if normalize_text(name) and steps:
+                    found[normalize_text(name)] = steps
+        return found
+
+    def context(self, question: str) -> str:
+        """Saved facts, plus older lines that share words with the question."""
+        words = {w for w in normalize_text(question).split() if len(w) > 3}
+        older = self.entries()[:-12]
+        scored = [(len(words & set(normalize_text(e["text"]).split())), i) for i, e in enumerate(older)]
+        best = sorted(i for score, i in sorted(scored, reverse=True)[:4] if score)
+        text = ""
+        # Facts that share words with the question come first, then the newest.
+        facts = sorted(reversed(self.facts()), key=lambda f: -len(words & set(normalize_text(f).split())))[:30]
+        if facts:
+            text += "\nKnown facts about the user: " + "; ".join(facts)
+        if best:
+            text += "\nFrom earlier conversations:\n" + "\n".join(
+                f"{older[i]['when']} {older[i]['who']}: {older[i]['text'][:200]}" for i in best)
+        return text
+
+
+def needs_plan(text: str, skills) -> bool:
+    """Plan for actions the model handles, not instant built-in commands."""
+    normal = normalize_text(text)
+    built_in = any(re.fullmatch(f"{_LEAD}(?:{t}){_TAIL}", normal) for s in skills.list_skills() for t in s.triggers)
+    return not built_in and bool(_ACTION.search(text))
+
+
+def make_plan(brain, text: str) -> str:
+    """A short numbered plan, or an empty string if none is needed or possible."""
+    tools = "; ".join(f"{t['function']['name']}: {t['function']['description']}" for t in brain.toolbox.schemas())
+    prompt = (f"Tools: {tools}\nWrite a plan of at most 4 short numbered steps for this request, "
+              f"using only those tools. Do not carry it out. If no tool is needed, reply NONE.\nRequest: {text}")
+    try:
+        reply = requests.post(f"{brain.base_url}/api/chat", timeout=brain.timeout_seconds, json={
+            "model": brain.model, "stream": False, "think": False,
+            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0.1},
+        })
+        reply.raise_for_status()
+        plan = reply.json()["message"]["content"].strip()
+    except (requests.RequestException, ValueError, KeyError):
+        return ""
+    return "" if plan.upper().startswith("NONE") else plan
+
+
+_PRIVATE = re.compile(r"password|passcode|\bpin\b|card number|social security|\bssn\b|\d{6,}", re.I)
+
+
+def learn(brain, memory: Memory, text: str) -> str:
+    """Pick out one lasting fact from what the user said. Empty string if none."""
+    if _PRIVATE.search(text) or not re.search(r"\b(i|i'm|im|my)\b", text, re.I):
+        return ""
+    prompt = ("If this message states a lasting fact about the user (name, preference, project, "
+              "person, habit), write it as one short sentence. Questions, commands and passing "
+              f"moods are not facts. Otherwise reply NONE.\nMessage: {text}")
+    try:
+        reply = requests.post(f"{brain.base_url}/api/chat", timeout=brain.timeout_seconds, json={
+            "model": brain.model, "stream": False, "think": False,
+            "messages": [{"role": "user", "content": prompt}], "options": {"temperature": 0},
+        })
+        reply.raise_for_status()
+        fact = " ".join(reply.json()["message"]["content"].split())
+    except (requests.RequestException, ValueError, KeyError):
+        return ""
+    known = {normalize_text(f) for f in memory.facts()}
+    if fact.upper().startswith("NONE") or len(fact) > 160 or _PRIVATE.search(fact) or normalize_text(fact) in known:
+        return ""
+    memory.remember(fact)
+    return fact

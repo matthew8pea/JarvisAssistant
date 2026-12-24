@@ -37,6 +37,7 @@ class CommandCapture:
         self.speech_frames = 0
         self.silence_frames = 0
         self.total_frames = 0
+        self.start_frame = 0
         self.started = False
 
     @property
@@ -65,6 +66,7 @@ class CommandCapture:
         if not self.started:
             if is_speech:
                 self.started = True
+                self.start_frame = self.total_frames - 1
                 self.speech_frames = 1
                 self.silence_frames = 0
                 return "speech"
@@ -83,7 +85,7 @@ class CommandCapture:
 
         speech_s = self.speech_frames * frame_s
         silence_s = self.silence_frames * frame_s
-        total_s = self.total_frames * frame_s
+        total_s = (self.total_frames - self.start_frame) * frame_s
 
         if silence_s >= self.config.silence_timeout:
             if speech_s >= self.config.min_speech_seconds:

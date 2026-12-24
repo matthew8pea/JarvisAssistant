@@ -126,8 +126,6 @@ If a different model is installed, set `OLLAMA_MODEL` to its exact name in `.env
 - `.env` is local configuration and may contain secrets; do not share it publicly. The distributable project includes `.env.example`, not a copy of your private `.env`.
 - Logs are written to `logs/jarvis.log` and rotated when they grow.
 - The assistant does not use paid AI APIs. The `GEMINI_API_KEY` and `OPENAI_API_KEY` values are placeholders for possible future integrations only.
-#   J a r v i s A s s i s t a n t  
- 
 
 ## Web answers
 

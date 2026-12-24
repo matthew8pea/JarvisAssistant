@@ -6,6 +6,7 @@ import re
 import subprocess
 import webbrowser
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import quote_plus
 from typing import Optional
 
@@ -66,6 +67,29 @@ _KEYUP = 0x0002
 
 def _is_windows() -> bool:
     return platform.system().lower() == "windows"
+
+
+_SHELL_FOLDERS = {
+    "Desktop": "Desktop",
+    "Documents": "Personal",
+    "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "Pictures": "My Pictures",
+}
+
+
+def user_folder(name: str) -> Path:
+    """Where Windows really keeps a user folder, which may be inside OneDrive."""
+    if _is_windows():
+        try:
+            import winreg
+
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                value, _ = winreg.QueryValueEx(key, _SHELL_FOLDERS[name])
+            return Path(os.path.expandvars(value))
+        except (ImportError, OSError, KeyError):
+            pass
+    return Path.home() / name
 
 
 def speak_clock(text: str, now: Optional[datetime] = None) -> str:
@@ -195,7 +219,7 @@ def open_target(text: str, dry_run: bool = False) -> str:
         elif target in {"settings", "windows settings"}:
             os.startfile("ms-settings:")
         elif target == "downloads":
-            downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+            downloads = str(user_folder("Downloads"))
             if not os.path.isdir(downloads):
                 return "I couldn't find your Downloads folder."
             os.startfile(downloads)
@@ -294,11 +318,16 @@ def _perform_media(kind: str) -> None:
         ctypes = __import__("ctypes")
         ctypes.windll.user32.LockWorkStation()
         return
-    vk = _VK["mute"] if kind in {"mute", "unmute"} else _VK[kind]
-    taps = 4 if kind in {"up", "down"} else 1
+    if kind in {"up", "down"}:
+        keys = [_VK[kind]] * 4
+    else:
+        # The mute key is a toggle. Volume up always unmutes, so start from there.
+        keys = [_VK["up"], _VK["down"]]
+        if kind == "mute":
+            keys.append(_VK["mute"])
     ctypes = __import__("ctypes")
     user32 = ctypes.windll.user32
-    for _ in range(taps):
+    for vk in keys:
         user32.keybd_event(vk, 0, 0, 0)
         user32.keybd_event(vk, 0, _KEYUP, 0)
 

@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from skills.windows_basic import (
-    _is_windows, _spawn, media_action, open_target, search_web, speak_system_stats,
+    _is_windows, _spawn, media_action, open_target, search_web, speak_system_stats, user_folder,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -147,6 +147,12 @@ class ToolBox:
         done = subprocess.run(["shutdown", "/a"], capture_output=True, timeout=15)
         return "Shutdown cancelled." if done.returncode == 0 else "No shutdown was waiting."
 
+    def _set_volume(self, args: dict) -> str:
+        # Only these four. Anything else (such as "lock the pc") is refused.
+        actions = {"up": "volume up", "down": "volume down", "mute": "mute", "unmute": "unmute"}
+        action = actions.get(str(args["action"]).strip().lower())
+        return media_action(action) if action else "Volume can go up, down, mute or unmute."
+
     def _media_key(self, args: dict) -> str:
         key = _MEDIA_KEYS.get(str(args["action"]))
         if key is None or not _is_windows():
@@ -160,7 +166,7 @@ class ToolBox:
     def _screenshot(self, _: dict) -> str:
         from PIL import ImageGrab
 
-        folder = Path.home() / "Pictures" / "Jarvis"
+        folder = user_folder("Pictures") / "Jarvis"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"screenshot_{datetime.now():%Y%m%d_%H%M%S}.png"
         ImageGrab.grab().save(path)
@@ -184,7 +190,7 @@ class ToolBox:
         found: list[str] = []
         stop_at = time.monotonic() + 5
         for folder in _FOLDERS:
-            for root, dirs, files in os.walk(Path.home() / folder):
+            for root, dirs, files in os.walk(user_folder(folder)):
                 dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"node_modules", "venv"}]
                 found += [os.path.join(root, f) for f in files if wanted in f.lower()]
                 if len(found) >= 10 or time.monotonic() > stop_at:
@@ -193,7 +199,7 @@ class ToolBox:
 
     def _open_file(self, args: dict) -> str:
         path = Path(str(args["path"])).resolve()
-        allowed = any(path.is_relative_to((Path.home() / f).resolve()) for f in _FOLDERS)
+        allowed = any(path.is_relative_to(user_folder(f).resolve()) for f in _FOLDERS)
         if not allowed or path.suffix.lower() not in _SAFE_TYPES or not path.is_file():
             return "I only open documents, pictures, audio and video in your usual folders."
         os.startfile(path)
@@ -221,7 +227,7 @@ class ToolBox:
                  {"query": text("search words")}, lambda a: search_web(f"search for {a['query']}")),
             Tool("system_stats", "CPU, memory, disk and battery.", {}, lambda a: speak_system_stats()),
             Tool("set_volume", "Change the volume.", {"action": text("up, down, mute or unmute")},
-                 lambda a: media_action({"up": "volume up", "down": "volume down"}.get(a["action"], a["action"]))),
+                 self._set_volume),
             Tool("media_key", "Control music or video.", {"action": text("play_pause, next or previous")}, self._media_key),
             Tool("take_screenshot", "Save a screenshot.", {}, self._screenshot),
             Tool("add_note", "Save a note for the user.", {"text": text("the note")}, self._add_note),

@@ -1,5 +1,6 @@
 import logging
 import threading
+from contextlib import nullcontext
 
 from audio.listener import BaseListener, ConsoleListener
 from audio.phrases import normalize_text
@@ -45,6 +46,15 @@ class JarvisAssistant:
             )
         )
 
+        skills.register(
+            Skill(
+                name="cancel_shutdown",
+                description="Cancel a waiting shutdown or restart.",
+                triggers=[r"(?:cancel|abort|stop) (?:the )?(?:shutdown|shut down|restart)"],
+                handler=lambda _: self.brain.toolbox.run("cancel_shutdown", {}),
+            )
+        )
+
     def _forget(self, _: str) -> str:
         self.brain.clear_memory()
         return "Okay, I've cleared our recent conversation."
@@ -66,7 +76,9 @@ class JarvisAssistant:
     def _announce(self, message: str) -> None:
         """Speak a timer or reminder from its background thread."""
         try:
-            self.speaker.speak(message)
+            # Wait for any command being recorded, so the mic doesn't hear the alert.
+            with getattr(self.listener, "recording_lock", None) or nullcontext():
+                self.speaker.speak(message)
         except Exception:
             self.logger.exception("Could not announce: %s", message)
 
@@ -191,7 +203,14 @@ class JarvisAssistant:
                     break
 
                 self._set_state(AssistantState.THINKING)
-                self._respond(user_text)
+                try:
+                    self._respond(user_text)
+                except Exception as exc:
+                    # A failed request shouldn't end voice mode. If speech itself
+                    # is broken, the speak() below raises and the handler switches.
+                    self.logger.exception("Could not answer %r: %s", user_text, exc)
+                    self._set_state(AssistantState.SPEAKING)
+                    self.speaker.speak("I ran into an unexpected error. Check the logs.")
                 expect = getattr(self.listener, "expect_follow_up", None)
                 if expect is not None:
                     expect()
