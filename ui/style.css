@@ -45,3 +45,7 @@ dialog .field .options{margin:2px 0 0;flex-direction:column;flex-wrap:nowrap;gap
 .options button{border:0;border-radius:0;text-align:left;flex:none}.options button:hover{background:var(--line)}
 #grip{position:fixed;right:2px;bottom:2px;width:14px;height:14px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 50%,var(--line) 50%)}
 dialog .field{display:block;margin-top:0}
+body.android #min,body.android #x,body.android #grip{display:none}
+body.android #talk{width:128px;height:128px}
+body.tile #menu,body.tile #bar,body.tile #toggles{display:none}
+body.tile #core{display:flex}

@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 // One place to talk to the host, so Android can plug in its own later.
-const call = (name, ...args) => window.pywebview.api[name](...args);
+const android = window.JarvisAndroid;
+const call = async (name, ...args) => android ? JSON.parse(android.call(name, JSON.stringify(args))) : window.pywebview.api[name](...args);
+if (android) document.body.classList.add('android');
 const box = $('box');
 
 function popup(body, buttons) {
@@ -49,17 +51,17 @@ async function settings() {
   });
   const report = el('pre');
   popup([...rows, report], [
-    ['Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
+    [android ? 'Save' : 'Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
     ['Memory', () => editor('memory', 'One fact per line. Delete a line to forget it.')],
     ['Routines', () => editor('routines', 'One per line:  game mode: open steam; set spotify to 30')],
     ['Folders', () => editor('folders', 'One folder path per line for Jarvis to search.')],
     ['Test microphones', async () => { report.textContent = 'Testing…'; report.textContent = await call('mic_test'); }],
     ['Close', close],
-  ]);
+  ].filter(([text]) => !android || !['Routines', 'Folders', 'Test microphones'].includes(text)));
   box.oncancel = null;
 }
 
-for (const [label, name, on] of [['Speak replies', 'speak_on', true], ['Plan first', 'plan_on', true], ['Wake word', 'wake_on', false], ['Gemini', 'cloud_on', false]]) {
+for (const [label, name, on] of [['Speak replies', 'speak_on', true], ['Plan first', 'plan_on', true], ['Wake word', 'wake_on', false], ['Gemini', 'cloud_on', false]].filter(t => !android || t[1] === 'speak_on')) {
   const check = el('input', { type: 'checkbox', checked: on });
   check.onchange = async () => { check.checked = await call('toggle', name, check.checked); };
   $('toggles').append(el('label', {}, check, ' ' + label));

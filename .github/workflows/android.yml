@@ -1,0 +1,22 @@
+name: Android APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ["android/**", "ui/**", ".github/workflows/android.yml"]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
+      - name: Use the fixed signing key, if set
+        env:
+          KEY: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEY" ]; then mkdir -p ~/.android; echo "$KEY" | base64 -d > ~/.android/debug.keystore; fi
+      - run: gradle -p android assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: Jarvis-apk, path: android/app/build/outputs/apk/debug/app-debug.apk }
