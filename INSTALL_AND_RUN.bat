@@ -1,6 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if not exist "ui\index.html" (
+    echo ERROR: The ui folder is missing. Extract jarvis_ui.zip into this folder and replace the files.
+    pause
+    exit /b 1
+)
 title Jarvis - Setup and Run
 
 rem Always invoke the environment's python.exe directly. Do not call activate.bat:
@@ -72,7 +77,7 @@ if errorlevel 1 (
 
 echo.
 echo Starting Jarvis...
-"%VENV_PY%" main.py
+"%VENV_PY%" app.py
 set "JARVIS_EXIT=%ERRORLEVEL%"
 echo.
 echo Jarvis exited with code %JARVIS_EXIT%.

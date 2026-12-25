@@ -1,0 +1,70 @@
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+// One place to talk to the host, so Android can plug in its own later.
+const call = (name, ...args) => window.pywebview.api[name](...args);
+const box = $('box');
+
+function popup(body, buttons) {
+  box.replaceChildren(...body, el('div', {}, ...buttons.map(([text, run]) =>
+    el('button', { type: 'button', textContent: text, onclick: run }))));
+  if (!box.open) box.showModal();
+}
+const close = () => box.close();
+
+window.ui = {
+  chat(who, text) {
+    const msg = el('p', { className: who === 'You' ? 'msg you' : 'msg' }, el('b', { textContent: who }));
+    if (who === 'Sources') text.split('\n').forEach(u => msg.append(el('a', { textContent: u, tabIndex: 0, onclick: () => call('open', u) })));
+    else msg.append(text);
+    $('chat').append(msg);
+    msg.scrollIntoView({ block: 'end' });
+  },
+  status(text) {
+    $('status').textContent = text;
+    document.body.dataset.state = text === 'Muted' ? 'muted' : text.startsWith('Listening') ? 'listening' : text.endsWith('…') ? 'busy' : '';
+  },
+  ready() { $('talk').disabled = false; },
+  ask(question) {
+    const answer = a => { close(); call('answer', a); };
+    popup([el('pre', { textContent: question })], [['Allow', () => answer('yes')], ['Cancel', () => answer('no')]]);
+    box.oncancel = e => { e.preventDefault(); answer('no'); };
+  },
+};
+
+async function editor(name, hint) {
+  const area = el('textarea', { rows: 12, value: await call('read', name) });
+  popup([el('p', { textContent: hint }), area], [['Save', async () => { await call('write', name, area.value); close(); }], ['Cancel', close]]);
+}
+
+async function settings() {
+  const inputs = {};
+  const rows = (await call('settings')).map(([label, key, value, choices]) => {
+    const list = el('datalist', { id: 'l' + key }, ...choices.map(c => el('option', { value: c })));
+    const input = inputs[key] = el('input', { value, type: key.endsWith('API_KEY') ? 'password' : 'text' });
+    input.setAttribute('list', list.id);
+    return el('label', {}, label, input, list);
+  });
+  const report = el('pre');
+  popup([...rows, report], [
+    ['Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
+    ['Memory', () => editor('memory', 'One fact per line. Delete a line to forget it.')],
+    ['Routines', () => editor('routines', 'One per line:  game mode: open steam; set spotify to 30')],
+    ['Folders', () => editor('folders', 'One folder path per line for Jarvis to search.')],
+    ['Test microphones', async () => { report.textContent = 'Testing…'; report.textContent = await call('mic_test'); }],
+    ['Close', close],
+  ]);
+  box.oncancel = null;
+}
+
+for (const [label, name, on] of [['Speak replies', 'speak_on', true], ['Plan first', 'plan_on', true], ['Wake word', 'wake_on', false], ['Gemini', 'cloud_on', false]]) {
+  const check = el('input', { type: 'checkbox', checked: on });
+  check.onchange = async () => { check.checked = await call('toggle', name, check.checked); };
+  $('toggles').append(el('label', {}, check, ' ' + label));
+}
+$('menu').onclick = settings;
+$('stop').onclick = () => call('stop');
+$('bar').onsubmit = e => { e.preventDefault(); const t = $('entry').value.trim(); if (t) { $('entry').value = ''; call('send', t); } };
+$('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); call('press'); };
+$('talk').onpointerup = $('talk').onpointercancel = () => call('release');
+for (const [type, name] of [['keydown', 'press'], ['keyup', 'release']])
+  addEventListener(type, e => { if ((e.key === 'F2' || (e.target === $('talk') && e.key === ' ')) && !e.repeat) { e.preventDefault(); call(name); } });

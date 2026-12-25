@@ -1,12 +1,13 @@
 """Jarvis desktop app: chat window, push to talk, memory and planning."""
+import json
 import os
 import queue
 import re
 import sys
 import threading
 import time
-import tkinter as tk
 import webbrowser
+from pathlib import Path
 
 if sys.stdout is None:  # pythonw has no console
     sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
@@ -17,7 +18,8 @@ from core.config import Config
 from core.folder_search import ASKS, search
 from core.logger import setup_logger
 from core.memory import Memory, learn, make_plan, needs_plan
-from core.settings_window import KEYS, open_settings, relaunch
+from core import settings_window as prefs
+from core.settings_window import KEYS, relaunch
 from audio.phrases import normalize_text
 from audio.startup import create_audio
 from core.single_instance import claim
@@ -29,7 +31,19 @@ from skills.registry import Skill, SkillRegistry
 from skills.weather import register_weather
 from skills.windows_basic import extract_search_query, register_windows_skills
 
-BG, PANEL, FG, ACCENT = "#10141c", "#1b2230", "#e8edf5", "#3b82f6"
+UI = Path(__file__).resolve().parent / "ui" / "index.html"
+COLORS = ("#22b8cf", "#d6f4f8", "#ffb454", "#6b7280")  # ready, listening, busy, muted
+
+
+def tray_icon(color):
+    """The same J and voice bars as ui/icon.svg."""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGBA", (96, 96), "#07141c")
+    draw = ImageDraw.Draw(image)
+    for x, top, bottom in ((16, 36, 56), (34, 26, 46), (52, 20, 48), (72, 16, 62)):
+        draw.line((x, top, x, bottom), fill=color, width=10)
+    draw.arc((31, 39, 77, 85), 0, 180, fill=color, width=10)
+    return image
 
 
 class Bridge:
@@ -75,12 +89,90 @@ class Bridge:
                 return
 
 
+def clipboard():
+    try:
+        import win32clipboard
+        win32clipboard.OpenClipboard()
+        try:
+            return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        return ""
+
+
+class Api:
+    """What the page may call. Attributes stay private so pywebview skips them."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def send(self, text):
+        self._app.send(text)
+
+    def stop(self):
+        self._app.stop()
+
+    def press(self):
+        self._app.press()
+
+    def release(self):
+        self._app.held.clear()
+
+    def toggle(self, name, value):
+        return self._app.toggle(name, value)
+
+    def answer(self, value):
+        if self._app.pending:
+            self._app.pending.put(value)
+            self._app.pending = None
+
+    def open(self, link):
+        if link in self._app.links:
+            webbrowser.open(link)
+
+    def read(self, name):
+        path = self._app.file(name)
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    def write(self, name, text):
+        text = text.strip()
+        self._app.file(name).write_text(text + "\n" if text else "", encoding="utf-8")
+
+    def settings(self):
+        config = self._app.config
+        installed = prefs.models(config.ollama_base_url)
+        return [
+            ("Model", "OLLAMA_MODEL", config.ollama_model, installed),
+            ("Screen model", "VISION_MODEL", os.getenv("VISION_MODEL", "llava"), installed),
+            ("Context size", "OLLAMA_NUM_CTX", str(config.ollama_num_ctx), ["4096", "8192", "16384"]),
+            ("Microphone (blank = auto)", "MIC_DEVICE", config.mic_device, prefs.microphones()),
+            ("Voice (off = Windows)", "KOKORO_VOICE", config.kokoro_voice, list(prefs.VOICES)),
+            ("Talk hotkey", "PTT_KEY", config.ptt_key, list(KEYS)),
+            ("Weather city (blank = auto)", "WEATHER_CITY", os.getenv("WEATHER_CITY", ""), []),
+            ("Gemini API key", "GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""), []),
+            ("Gemini model", "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), prefs.gemini_models()),
+        ]
+
+    def save(self, values):
+        prefs.save(values)
+        self._app.restart()
+
+    def mic_test(self):
+        import io
+        from contextlib import redirect_stdout
+        from audio.diagnostics import test_microphones
+        report = io.StringIO()
+        with redirect_stdout(report):
+            test_microphones()
+        return report.getvalue()
+
+
 class App:
-    def __init__(self, root):
-        self.root = root
+    def __init__(self):
         self.events, self.jobs = queue.Queue(), queue.Queue()
         self.memory = Memory()
-        self.mic = self.voice = None
+        self.mic = self.voice = self.window = self.pending = None
         self.held = threading.Event()
         self.busy = threading.Event()
         self.woken = threading.Event()
@@ -88,87 +180,43 @@ class App:
         self.cloud_on = False
         self.bridge = Bridge(self)
         self.muted, self.clip, self.tray = False, "", None
-        self.build()
-        self.make_tray()
+        self.ready, self.quitting, self.links = False, False, set()
         self.config = Config.load()
         setup_logger(level=self.config.log_level)
-        key = self.config.ptt_key
-        self.talk.configure(text=f"🎤 Hold to talk (F2{'' if key == 'Off' else f', or {key} anywhere'})")
+
+    def run(self):
+        """Started by pywebview once its window loop is up."""
+        self.window.events.loaded.wait()
+        self.make_tray()
         if sys.platform == "win32":
             threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()
-        root.after(50, self.poll)
+        self.poll()
 
-    def build(self):
-        self.root.title("Jarvis")
-        self.root.geometry("520x660")
-        self.root.configure(bg=BG)
-        self.status = tk.Label(self.root, text="Starting…", bg=BG, fg="#8b98ad")
-        self.status.pack(pady=6)
-        self.chat = tk.Text(self.root, wrap="word", bg=PANEL, fg=FG, relief="flat", padx=12, pady=8,
-                            font=("Segoe UI", 11), state="disabled", height=10)
-        self.chat.tag_configure("who", foreground=ACCENT, font=("Segoe UI", 10, "bold"))
-        self.chat.pack(fill="both", expand=True, padx=12)
-        row = tk.Frame(self.root, bg=BG)
-        row.pack(fill="x", padx=12, pady=8)
-        self.entry = tk.Entry(row, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", font=("Segoe UI", 11))
-        self.entry.pack(side="left", fill="x", expand=True, ipady=6)
-        self.entry.bind("<Return>", lambda e: self.send())
-        for label, command in (("Send", self.send), ("Stop", self.stop)):
-            tk.Button(row, text=label, command=command, bg=PANEL, fg=FG, relief="flat").pack(side="left", padx=(6, 0))
-        self.talk = tk.Button(self.root, text="🎤 Hold to talk", bg=ACCENT, fg="white", relief="flat",
-                              font=("Segoe UI", 14, "bold"), state="disabled")
-        self.talk.pack(fill="x", padx=12, ipady=12)
-        self.talk.bind("<ButtonPress-1>", lambda e: self.press())
-        self.talk.bind("<ButtonRelease-1>", lambda e: self.held.clear())
-        self.root.bind("<KeyPress-F2>", lambda e: self.press())
-        self.root.bind("<KeyRelease-F2>", lambda e: self.held.clear())
-        options = tk.Frame(self.root, bg=BG)
-        options.pack(pady=8)
-        for label, name in (("Speak replies", "speak_on"), ("Plan first", "plan_on"), ("Wake word", "wake_on"), ("Gemini", "cloud_on")):
-            var = tk.BooleanVar(value=getattr(self, name))
-            tk.Checkbutton(options, text=label, variable=var, bg=BG, fg=FG, selectcolor=PANEL,
-                           command=lambda n=name, v=var: self.toggle(n, v)).pack(side="left", padx=8)
+    def closing(self):
+        if self.tray and not self.quitting:
+            self.window.hide()
+            return False  # stay in the tray
 
-        tk.Button(options, text="Settings", bg=PANEL, fg=FG, relief="flat",
-                  command=lambda: open_settings(self.root, self.config, self.restart)).pack(side="left", padx=4)
-        for label, path, hint in (
-            ("Folders", self.memory.log.parent / "folders.txt", "One folder path per line for Jarvis to search."),
-            ("Routines", self.memory.routines_file, "One per line:  game mode: open steam; set spotify to 30"),
-            ("Memory", self.memory.facts_file, "One fact per line. Delete a line to forget it."),
-        ):
-            tk.Button(options, text=label, bg=PANEL, fg=FG, relief="flat",
-                      command=lambda a=label, b=path, c=hint: self.editor(a, b, c)).pack(side="left", padx=4)
+    def file(self, name):
+        return {"memory": self.memory.facts_file, "routines": self.memory.routines_file,
+                "folders": self.memory.log.parent / "folders.txt"}[name]
 
     def restart(self):
         self.instance.release()  # or the new copy would think this one is still running
         relaunch()
         self.events.put(("quit",))
 
-    def toggle(self, name, var):
-        if name == "cloud_on" and var.get() and not os.getenv("GEMINI_API_KEY"):
-            var.set(False)
+    def toggle(self, name, value):
+        if name not in ("speak_on", "plan_on", "wake_on", "cloud_on"):
+            return False
+        if name == "cloud_on" and value and not os.getenv("GEMINI_API_KEY"):
+            value = False
             self.show("Jarvis", "Add your Gemini API key in Settings first.")
-        setattr(self, name, var.get())
+        setattr(self, name, bool(value))
         if name == "cloud_on" and getattr(self, "assistant", None):
-            self.assistant.brain.use_cloud = var.get()
-
-    def editor(self, title, path, hint):
-        window = tk.Toplevel(self.root, bg=BG)
-        window.title(title)
-        tk.Label(window, text=hint, bg=BG, fg=FG).pack(padx=10, pady=6)
-        box = tk.Text(window, width=60, height=14, bg=PANEL, fg=FG, insertbackground=FG, undo=True)
-        box.pack(fill="both", expand=True, padx=10)
-        if path.is_file():
-            box.insert("1.0", path.read_text(encoding="utf-8"))
-        box.edit_reset()
-
-        def save():
-            text = box.get("1.0", "end").strip()
-            path.write_text(text + "\n" if text else "", encoding="utf-8")
-            window.destroy()
-
-        tk.Button(window, text="Save", command=save, bg=ACCENT, fg="white", relief="flat").pack(pady=8, ipadx=20)
+            self.assistant.brain.use_cloud = bool(value)
+        return bool(value)
 
     def hotkey(self):
         """Watch F9 even when another window has focus."""
@@ -185,26 +233,23 @@ class App:
     def make_tray(self):
         try:
             import pystray
-            from PIL import Image
-            self.icons = {c: Image.new("RGB", (64, 64), c) for c in ("#3b82f6", "#22c55e", "#eab308", "#6b7280")}
+            self.icons = {c: tray_icon(c) for c in COLORS}
             item = pystray.MenuItem
             menu = pystray.Menu(
                 item("Show", lambda: self.events.put(("show",)), default=True),
                 item("Mute mic", lambda: self.events.put(("mute",)), checked=lambda _: self.muted),
                 item("Quit", lambda: self.events.put(("quit",))))
-            self.tray = pystray.Icon("jarvis", self.icons["#3b82f6"], "Jarvis", menu)
+            self.tray = pystray.Icon("jarvis", self.icons[COLORS[0]], "Jarvis", menu)
             self.tray.run_detached()
-            self.root.protocol("WM_DELETE_WINDOW", self.root.withdraw)  # hide to tray
         except Exception:
             self.tray = None  # no tray support: closing the window quits
 
     def tray_status(self, text):
         if self.tray:
-            color = ("#6b7280" if self.muted else "#22c55e" if text.startswith("Listening")
-                     else "#eab308" if text.endswith("…") else "#3b82f6")
+            color = COLORS[3 if self.muted else 1 if text.startswith("Listening") else 2 if text.endswith("…") else 0]
             self.tray.icon, self.tray.title = self.icons[color], f"Jarvis: {text}".replace("…", "...")[:120]
 
-    # Only the UI thread touches widgets; other threads post events.
+    # One thread updates the page; other threads post events.
     def show(self, who, text):
         self.events.put(("chat", who, text))
 
@@ -216,57 +261,46 @@ class App:
         self.events.put(("ask", question, answer))
         return answer.get()
 
+    def page(self, name, *args):
+        self.window.evaluate_js(f"ui.{name}(...{json.dumps(args)})")
+
     def poll(self):
-        while not self.events.empty():
+        while True:
             kind, *data = self.events.get()
             if kind == "chat":
-                self.chat.configure(state="normal")
-                self.chat.insert("end", f"{data[0]}\n", "who")
-                if data[0] == "Sources":  # clickable links
-                    for url in data[1].splitlines():
-                        tag = f"link:{url}"
-                        self.chat.tag_configure(tag, foreground=ACCENT, underline=True)
-                        self.chat.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
-                        self.chat.insert("end", f"{url}\n", tag)
-                    self.chat.insert("end", "\n")
-                else:
-                    self.chat.insert("end", f"{data[1]}\n\n")
-                self.chat.configure(state="disabled")
-                self.chat.see("end")
+                if data[0] == "Sources":
+                    self.links.update(data[1].splitlines())
+                self.page("chat", *data)
             elif kind == "status":
-                self.status.configure(text=data[0])
+                self.page("status", data[0])
                 self.tray_status(data[0])
             elif kind == "key":
                 self.press() if data[0] else self.held.clear()
             elif kind == "show":
-                self.root.deiconify()
-                self.root.lift()
+                self.window.show()
+                self.window.restore()
             elif kind == "mute":
                 self.muted = not self.muted
                 self.held.clear()
-                state = "Muted" if self.muted else "Ready"
-                self.status.configure(text=state)
-                self.tray_status(state)
+                self.set_status("Muted" if self.muted else "Ready")
             elif kind == "clip":
-                try:
-                    data[0].put(self.root.clipboard_get())
-                except tk.TclError:
-                    data[0].put("")
+                data[0].put(clipboard())
             elif kind == "ready":
-                self.talk.configure(state="normal")
+                self.ready = True
+                self.page("ready")
             elif kind == "quit":
+                self.quitting = True
                 if self.tray:
                     self.tray.stop()
-                return self.root.destroy()
-            else:
-                from tkinter import messagebox
-                data[1].put("yes" if messagebox.askyesno("Jarvis", data[0]) else "no")
-        self.root.after(50, self.poll)
+                return self.window.destroy()
+            else:  # ask
+                self.pending = data[1]
+                self.window.show()
+                self.page("ask", data[0])
 
-    def send(self):
-        text = self.entry.get().strip()
+    def send(self, text):
+        text = text.strip()
         if text:
-            self.entry.delete(0, "end")
             if normalize_text(text) in STOP_WORDS:
                 return self.stop()
             self.jobs.put(text)
@@ -276,7 +310,7 @@ class App:
         self.bridge.stop()
 
     def press(self):
-        if self.mic and not self.muted and not self.held.is_set() and str(self.talk["state"]) == "normal":
+        if self.mic and not self.muted and not self.held.is_set() and self.ready:
             self.stop()
             self.held.set()
             threading.Thread(target=self.record, daemon=True).start()
@@ -483,10 +517,16 @@ if __name__ == "__main__":
     instance = claim()
     if instance is None:
         sys.exit(0)  # already running; it has been brought to the front
-    window = tk.Tk()
-    app = App(window)
+    import webview
+    app = App()
     app.instance = instance
+    app.window = webview.create_window("Jarvis", str(UI), js_api=Api(app), width=520, height=720,
+                                       min_size=(360, 480), background_color="#07141c")
+    app.window.events.closing += app.closing
     instance.watch(lambda: app.events.put(("show",)))
-    window.mainloop()
+    if sys.platform == "win32":  # otherwise the taskbar groups Jarvis under Python
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CousinCrew.Jarvis")
+    webview.start(app.run, icon=str(UI.with_name("jarvis.ico")))
     instance.release()
     os._exit(0)  # the tray and audio threads must not leave a hidden copy behind

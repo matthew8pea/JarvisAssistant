@@ -27,13 +27,14 @@ Source: "..\audio\*.py"; DestDir: "{app}\audio"
 Source: "..\brain\*.py"; DestDir: "{app}\brain"
 Source: "..\core\*.py"; DestDir: "{app}\core"
 Source: "..\skills\*.py"; DestDir: "{app}\skills"
+Source: "..\ui\*"; DestDir: "{app}\ui"
 Source: "setup.ps1"; DestDir: "{app}\installer"
 
 [Icons]
-Name: "{group}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"
+Name: "{group}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"; IconFilename: "{app}\ui\jarvis.ico"
 Name: "{group}\Repair Jarvis"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup.ps1"""; WorkingDir: "{app}"
-Name: "{userdesktop}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"; Tasks: desktopicon
-Name: "{userstartup}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"; Tasks: startup
+Name: "{userdesktop}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"; IconFilename: "{app}\ui\jarvis.ico"; Tasks: desktopicon
+Name: "{userstartup}\Jarvis"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: "app.py"; WorkingDir: "{app}"; IconFilename: "{app}\ui\jarvis.ico"; Tasks: startup
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup.ps1"""; WorkingDir: "{app}"; StatusMsg: "Installing Python packages and the AI model. This can take a while."
