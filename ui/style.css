@@ -3,7 +3,7 @@
 html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;gap:10px;padding:14px;background:var(--bg);color:var(--text);font:15px/1.45 Bahnschrift,"Segoe UI",sans-serif-condensed,sans-serif}
 header{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:10px}
-header img{width:36px}header div{flex:1}h1{margin:0;font-size:22px;letter-spacing:.08em}header p{margin:0;color:var(--dim)}
+header img{width:36px}header div{flex:1}header .drag{display:flex;align-items:center;gap:10px;user-select:none;cursor:default}h1{margin:0;font-size:22px;letter-spacing:.08em}header p{margin:0;color:var(--dim)}
 button,input,select,textarea{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:8px 12px}
 button{cursor:pointer}button:hover{border-color:var(--cyan)}:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 main{flex:1;min-height:0;overflow:auto}
@@ -29,3 +29,19 @@ dialog label{display:block;margin-bottom:8px}dialog input,dialog textarea{width:
 dialog div{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}pre{white-space:pre-wrap;max-height:40vh;overflow:auto}
 @media(max-height:520px){#core{display:none}}
 @media(prefers-reduced-motion:reduce){.bars path{animation:none!important}}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--cyan)}
+::selection{background:var(--cyan);color:var(--bg)}
+input::-ms-reveal{display:none}
+textarea{resize:none}
+#x:hover{background:#b3394a;border-color:#b3394a}
+input[type=checkbox]{appearance:none;width:30px;height:16px;padding:0;margin:0 2px 0 0;border-radius:8px;vertical-align:-3px;cursor:pointer;background:radial-gradient(circle at 8px 50%,var(--dim) 5px,transparent 6px) var(--panel)}
+input[type=checkbox]:checked{border-color:var(--cyan);background:radial-gradient(circle at 20px 50%,var(--cyan) 5px,transparent 6px) var(--panel)}
+.field{margin-bottom:8px}.field label{margin:0}
+dialog .field .options{margin:2px 0 0;flex-direction:column;flex-wrap:nowrap;gap:0;max-height:160px;overflow:auto;border:1px solid var(--cyan);border-radius:4px}
+.options[hidden]{display:none!important}
+.options button{border:0;border-radius:0;text-align:left;flex:none}.options button:hover{background:var(--line)}
+#grip{position:fixed;right:2px;bottom:2px;width:14px;height:14px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 50%,var(--line) 50%)}
+dialog .field{display:block;margin-top:0}

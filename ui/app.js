@@ -39,10 +39,13 @@ async function editor(name, hint) {
 async function settings() {
   const inputs = {};
   const rows = (await call('settings')).map(([label, key, value, choices]) => {
-    const list = el('datalist', { id: 'l' + key }, ...choices.map(c => el('option', { value: c })));
-    const input = inputs[key] = el('input', { value, type: key.endsWith('API_KEY') ? 'password' : 'text' });
-    input.setAttribute('list', list.id);
-    return el('label', {}, label, input, list);
+    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') ? 'password' : 'text' });
+    const list = el('div', { className: 'options', hidden: true }, ...choices.filter(Boolean).map(c =>
+      el('button', { type: 'button', textContent: c, onclick: () => { input.value = c; list.hidden = true; } })));
+    const field = el('div', { className: 'field' }, el('label', { htmlFor: key, textContent: label }), input, list);
+    input.onfocus = input.onclick = () => { list.hidden = !choices.filter(Boolean).length; };
+    field.onfocusout = e => { if (!field.contains(e.relatedTarget)) list.hidden = true; };
+    return field;
   });
   const report = el('pre');
   popup([...rows, report], [
@@ -68,3 +71,11 @@ $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); call(
 $('talk').onpointerup = $('talk').onpointercancel = () => call('release');
 for (const [type, name] of [['keydown', 'press'], ['keyup', 'release']])
   addEventListener(type, e => { if ((e.key === 'F2' || (e.target === $('talk') && e.key === ' ')) && !e.repeat) { e.preventDefault(); call(name); } });
+$('min').onclick = () => call('minimize');
+$('x').onclick = () => call('close');
+$('grip').onpointerdown = e => {
+  const grip = $('grip'), w = innerWidth - e.screenX, h = innerHeight - e.screenY;
+  grip.setPointerCapture(e.pointerId);
+  grip.onpointermove = m => call('resize', w + m.screenX, h + m.screenY);
+  grip.onlostpointercapture = () => { grip.onpointermove = null; };
+};

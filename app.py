@@ -113,6 +113,18 @@ class Api:
     def stop(self):
         self._app.stop()
 
+    def minimize(self):
+        self._app.window.minimize()
+
+    def close(self):
+        if self._app.tray:
+            self._app.window.hide()  # stay in the tray
+        else:
+            self._app.window.destroy()
+
+    def resize(self, width, height):
+        self._app.window.resize(max(360, int(width)), max(480, int(height)))
+
     def press(self):
         self._app.press()
 
@@ -521,7 +533,7 @@ if __name__ == "__main__":
     app = App()
     app.instance = instance
     app.window = webview.create_window("Jarvis", str(UI), js_api=Api(app), width=520, height=720,
-                                       min_size=(360, 480), background_color="#07141c")
+                                       min_size=(360, 480), frameless=True, easy_drag=False, background_color="#07141c")
     app.window.events.closing += app.closing
     instance.watch(lambda: app.events.put(("show",)))
     if sys.platform == "win32":  # otherwise the taskbar groups Jarvis under Python

@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jarvis</title><link rel="stylesheet" href="style.css">
-<header><img src="icon.svg" alt=""><div><h1>Jarvis</h1><p id="status" role="status">Starting…</p></div>
-<button id="menu">Settings</button></header>
+<header><div class="drag pywebview-drag-region"><img src="icon.svg" alt=""><div><h1>Jarvis</h1><p id="status" role="status">Starting…</p></div></div>
+<button id="menu">Settings</button><button id="min" aria-label="Minimize">&#8211;</button><button id="x" aria-label="Close">&#215;</button></header>
 <main id="chat"></main>
 <div id="core"><button id="talk" disabled aria-label="Hold to talk (F2)">
 <svg viewBox="0 0 24 24"><g class="bars"><path d="M4 9v5"/><path d="M8.5 6.5v5"/><path d="M13 5v7"/></g><path d="M18 4v11.5a4.5 4.5 0 0 1-9 0"/></svg>
@@ -9,4 +9,5 @@
 <form id="bar"><input id="entry" placeholder="Type to Jarvis" autocomplete="off"><button>Send</button><button type="button" id="stop">Stop</button></form>
 <nav id="toggles"></nav>
 <dialog id="box"></dialog>
+<div id="grip" aria-hidden="true"></div>
 <script src="app.js"></script>
