@@ -2,7 +2,8 @@ name: Build installer
 on:
   workflow_dispatch:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ["*.py", "*.bat", "requirements.txt", "audio/**", "brain/**", "core/**", "skills/**", "ui/**", "installer/**", ".github/workflows/installer.yml"]
 permissions:
   contents: write
 jobs:
@@ -25,10 +26,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.9.0 *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.9.0 dist/JarvisSetup.exe --clobber
-          } else {
-            gh release create v0.9.0 dist/JarvisSetup.exe --target $env:GITHUB_SHA --title "Jarvis 0.9.0 beta" --prerelease --notes "Early test version. Run JarvisSetup.exe."
-          }
+          gh release delete windows-latest --cleanup-tag -y *> $null
+          gh release create windows-latest dist/JarvisSetup.exe --target $env:GITHUB_SHA --title "Jarvis for Windows" --notes "Latest build. Run JarvisSetup.exe."
           exit $LASTEXITCODE
