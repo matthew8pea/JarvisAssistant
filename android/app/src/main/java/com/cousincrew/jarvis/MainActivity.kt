@@ -2,7 +2,12 @@ package com.cousincrew.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.SearchManager
+import android.content.ComponentName
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.provider.Settings
 import android.provider.MediaStore
 import android.content.pm.PackageManager
 import android.location.Location
@@ -189,12 +194,30 @@ open class MainActivity : Activity() {
         return "Cancelled: " + matches.joinToString("; ") { describe(it) } + "."
     }
 
-    private fun playSpotify(query: String): String = try {
+    private fun playSpotify(query: String): String {
+        val listener = ComponentName(this, MediaAccess::class.java)
+        if (!getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(listener)) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            return "To play without opening Spotify, I need notification access. It lets me use media controls. " +
+                "Turn on Jarvis, then ask again."
+        }
+        val spotify = getSystemService(MediaSessionManager::class.java).getActiveSessions(listener)
+            .firstOrNull { it.packageName == "com.spotify.music" }
+        val actions = spotify?.playbackState?.actions ?: 0L
+        if (spotify != null && actions and PlaybackState.ACTION_PLAY_FROM_SEARCH != 0L) {
+            spotify.transportControls.playFromSearch(query, null)
+            return "Playing $query on Spotify."
+        }
+        return openSpotify(query)
+    }
+
+    /** Used when Spotify isn't running, or won't take a search in the background. */
+    private fun openSpotify(query: String): String = try {
         startActivity(Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .setPackage("com.spotify.music")
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, query))
-        "Asking Spotify to play $query."
+        "I had to open Spotify to play $query."
     } catch (e: ActivityNotFoundException) {
         "I couldn't find Spotify on this device."
     }
