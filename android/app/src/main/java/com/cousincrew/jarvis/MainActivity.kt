@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.provider.AlarmClock
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
@@ -97,9 +98,9 @@ open class MainActivity : Activity() {
             val answer = runCatching { ask(past, text) }
             runOnUiThread {
                 if (id != request) return@runOnUiThread
-                answer.onSuccess { reply(text, it) }.onFailure {
+                answer.mapCatching { act(it) }.onSuccess { reply(text, it) }.onFailure {
                     status("Ready")
-                    chat("Jarvis", "Gemini request failed: ${it.message}")
+                    chat("Jarvis", "That failed: ${it.message}")
                 }
             }
         }
@@ -115,9 +116,48 @@ open class MainActivity : Activity() {
         if (speak) tts?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "reply")
     }
 
-    private fun ask(past: JSONArray, text: String): String {
+    private fun act(message: JSONObject): String {
+        val calls = message.optJSONArray("tool_calls")
+        if (calls == null || calls.length() == 0) return message.getString("content").trim()
+        return (0 until calls.length()).joinToString(" ") {
+            val function = calls.getJSONObject(it).getJSONObject("function")
+            val args = JSONObject(function.getString("arguments"))
+            when (function.getString("name")) {
+                "set_timer" -> setTimer(args.getInt("seconds"))
+                "open_app" -> openApp(args.getString("name"))
+                else -> "I can't do that yet."
+            }
+        }
+    }
+
+    private fun setTimer(seconds: Int): String {
+        if (seconds !in 1..86400) return "Timers can be from 1 second to 24 hours."
+        startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis")
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+        val parts = listOf(seconds / 3600 to "hour", seconds % 3600 / 60 to "minute", seconds % 60 to "second")
+        return "Timer set for " + parts.filter { it.first > 0 }
+            .joinToString(" ") { "${it.first} ${it.second}${if (it.first == 1) "" else "s"}" } + "."
+    }
+
+    private fun openApp(wanted: String): String {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(launcher, 0)
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+        val match = apps.firstOrNull { it.first.equals(wanted, true) }
+            ?: apps.firstOrNull { it.first.startsWith(wanted, true) }
+            ?: apps.firstOrNull { it.first.contains(wanted, true) }
+            ?: return "I couldn't find an app called $wanted."
+        val open = packageManager.getLaunchIntentForPackage(match.second) ?: return "I couldn't open ${match.first}."
+        startActivity(open)
+        return "Opening ${match.first}."
+    }
+
+    private fun ask(past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
-            "You cannot control the device or search the web, so never claim you did.\nRemembered facts:\n" + store.getString("memory", "")
+            "Your only device actions are the set_timer and open_app tools. You cannot search the web. " +
+            "Never claim an action without calling its tool.\nRemembered facts:\n" + store.getString("memory", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (i in 0 until past.length()) messages.put(past.get(i))
         messages.put(JSONObject().put("role", "user").put("content", text))
@@ -127,11 +167,11 @@ open class MainActivity : Activity() {
         http.doOutput = true
         http.setRequestProperty("Authorization", "Bearer " + store.getString("key", ""))
         http.setRequestProperty("Content-Type", "application/json")
-        val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages)
+        val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", JSONArray(TOOLS))
         http.outputStream.use { it.write(body.toString().toByteArray()) }
         check(http.responseCode == 200) { "error ${http.responseCode}. Check your key and model name." }
         return JSONObject(http.inputStream.bufferedReader().readText())
-            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
+            .getJSONArray("choices").getJSONObject(0).getJSONObject("message")
     }
 
     /** Same method names as the PC app's Api class. Results go back as JSON. */
@@ -159,5 +199,8 @@ open class MainActivity : Activity() {
         }
     }
 
-    private companion object { const val MODEL = "gemini-3.5-flash-lite" }
+    private companion object {
+        const val MODEL = "gemini-3.5-flash-lite"
+        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer, length in seconds", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}]"""
+    }
 }
