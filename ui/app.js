@@ -16,7 +16,7 @@ const close = () => box.close();
 window.ui = {
   chat(who, text) {
     const msg = el('p', { className: who === 'You' ? 'msg you' : 'msg' }, el('b', { textContent: who }));
-    if (who === 'Sources') text.split('\n').forEach(u => msg.append(el('a', { textContent: u, tabIndex: 0, onclick: () => call('open', u) })));
+    if (who === 'Sources') text.split('\n').forEach(line => { const [u, title] = line.split('\t'); msg.append(el('a', { textContent: title || u, tabIndex: 0, onclick: () => call('open', u) })); });
     else msg.append(text);
     $('chat').append(msg);
     msg.scrollIntoView({ block: 'end' });

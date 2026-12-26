@@ -3,6 +3,7 @@ package com.cousincrew.jarvis
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.speech.RecognizerIntent
@@ -98,7 +99,10 @@ open class MainActivity : Activity() {
             val answer = runCatching { ask(past, text) }
             runOnUiThread {
                 if (id != request) return@runOnUiThread
-                answer.mapCatching { act(it) }.onSuccess { reply(text, it) }.onFailure {
+                answer.mapCatching { act(it) to it.optString("sources") }.onSuccess { (said, sources) ->
+                    reply(text, said)
+                    if (sources.isNotEmpty()) chat("Sources", sources)
+                }.onFailure {
                     status("Ready")
                     chat("Jarvis", "That failed: ${it.message}")
                 }
@@ -156,7 +160,7 @@ open class MainActivity : Activity() {
 
     private fun ask(past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
-            "Your only device actions are the set_timer and open_app tools. You cannot search the web. " +
+            "Your only device actions are the set_timer and open_app tools. Use web_search for current or uncertain facts. " +
             "Never claim an action without calling its tool.\nRemembered facts:\n" + store.getString("memory", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (i in 0 until past.length()) messages.put(past.get(i))
@@ -170,8 +174,40 @@ open class MainActivity : Activity() {
         val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", JSONArray(TOOLS))
         http.outputStream.use { it.write(body.toString().toByteArray()) }
         check(http.responseCode == 200) { "error ${http.responseCode}. Check your key and model name." }
-        return JSONObject(http.inputStream.bufferedReader().readText())
+        val message = JSONObject(http.inputStream.bufferedReader().readText())
             .getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        // Searching is network work, so it happens here, off the UI thread.
+        val calls = message.optJSONArray("tool_calls") ?: return message
+        for (i in 0 until calls.length()) {
+            val function = calls.getJSONObject(i).getJSONObject("function")
+            if (function.getString("name") == "web_search")
+                return search(JSONObject(function.getString("arguments")).getString("query"))
+        }
+        return message
+    }
+
+    /** Gemini with Google Search grounding, using the same key. */
+    private fun search(query: String): JSONObject {
+        val model = store.getString("model", MODEL)
+        val http = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
+        http.connectTimeout = 15000
+        http.readTimeout = 60000
+        http.doOutput = true
+        http.setRequestProperty("x-goog-api-key", store.getString("key", ""))
+        http.setRequestProperty("Content-Type", "application/json")
+        val part = JSONObject().put("text", "Answer briefly in plain text, using a web search: $query")
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(part))))
+            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        http.outputStream.use { it.write(body.toString().toByteArray()) }
+        check(http.responseCode == 200) { "web search error ${http.responseCode}." }
+        val top = JSONObject(http.inputStream.bufferedReader().readText()).getJSONArray("candidates").getJSONObject(0)
+        val parts = top.getJSONObject("content").getJSONArray("parts")
+        val answer = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }
+        val chunks = top.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks") ?: JSONArray()
+        val sources = (0 until minOf(chunks.length(), 4)).mapNotNull { chunks.getJSONObject(it).optJSONObject("web") }
+            .joinToString("\n") { it.optString("uri") + "\t" + it.optString("title") }
+        return JSONObject().put("content", answer.trim()).put("sources", sources)
     }
 
     /** Same method names as the PC app's Api class. Results go back as JSON. */
@@ -182,6 +218,9 @@ open class MainActivity : Activity() {
             when (name) {
                 "send" -> args.getString(0).let { runOnUiThread { send(it) } }
                 "press" -> runOnUiThread { listen() }
+                "open" -> args.getString(0).let {
+                    if (it.startsWith("https://")) runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                }
                 "stop" -> runOnUiThread { request++; tts?.stop(); status("Ready") }
                 "toggle" -> { speak = args.getBoolean(1); return speak.toString() }
                 "read" -> return JSONObject.quote(store.getString("memory", ""))
@@ -201,6 +240,6 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
-        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer, length in seconds", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer, length in seconds", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }
