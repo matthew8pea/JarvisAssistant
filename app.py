@@ -18,6 +18,7 @@ from core.config import Config
 from core.folder_search import ASKS, search
 from core.logger import setup_logger
 from core.memory import Memory, learn, make_plan, needs_plan
+from core import remote
 from core import settings_window as prefs
 from core.settings_window import KEYS, relaunch
 from audio.phrases import normalize_text
@@ -162,6 +163,8 @@ class Api:
             ("Voice (off = Windows)", "KOKORO_VOICE", config.kokoro_voice, list(prefs.VOICES)),
             ("Talk hotkey", "PTT_KEY", config.ptt_key, list(KEYS)),
             ("Weather city (blank = auto)", "WEATHER_CITY", os.getenv("WEATHER_CITY", ""), []),
+            (f"Phone password (blank = off). PC address: {remote.address()}", "JARVIS_REMOTE_PASSWORD",
+             os.getenv("JARVIS_REMOTE_PASSWORD", ""), []),
             ("Gemini API key", "GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""), []),
             ("Gemini model", "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), prefs.gemini_models()),
         ]
@@ -200,6 +203,7 @@ class App:
         """Started by pywebview once its window loop is up."""
         self.window.events.loaded.wait()
         self.make_tray()
+        remote.start(self.config, os.getenv("JARVIS_REMOTE_PASSWORD", ""))
         if sys.platform == "win32":
             threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()

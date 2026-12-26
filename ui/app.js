@@ -50,7 +50,7 @@ async function editor(name, hint) {
 async function settings() {
   const inputs = {};
   const rows = (await call('settings')).map(([label, key, value, choices]) => {
-    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') ? 'password' : 'text' });
+    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') || key.endsWith('PASSWORD') ? 'password' : 'text' });
     const list = el('div', { className: 'options', hidden: true }, ...choices.filter(Boolean).map(c =>
       el('button', { type: 'button', textContent: c, onclick: () => { input.value = c; list.hidden = true; } })));
     const field = el('div', { className: 'field' }, el('label', { htmlFor: key, textContent: label }), input, list);

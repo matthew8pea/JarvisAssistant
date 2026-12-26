@@ -364,7 +364,8 @@ open class MainActivity : Activity() {
         val message = JSONObject(http.inputStream.bufferedReader().readText())
             .getJSONArray("choices").getJSONObject(0).getJSONObject("message")
         // Searching is network work, so it happens here, off the UI thread.
-        val calls = message.optJSONArray("tool_calls") ?: return message
+        val calls = message.optJSONArray("tool_calls")
+        if (calls == null || calls.length() == 0) return fromPc(messages, message)
         for (i in 0 until calls.length()) {
             val function = calls.getJSONObject(i).getJSONObject("function")
             if (function.getString("name") == "get_weather")
@@ -373,6 +374,27 @@ open class MainActivity : Activity() {
                 return search(JSONObject(function.getString("arguments")).getString("query"))
         }
         return message
+    }
+
+    /** Plain questions go to the PC. Gemini's own answer is the fallback. */
+    private fun fromPc(messages: JSONArray, gemini: JSONObject): JSONObject {
+        val host = store.getString("pc", "")!!.trim().removePrefix("http://").trimEnd('/')
+        if (host.isEmpty()) return gemini
+        return try {
+            val address = if (':' in host) host else "$host:8765"
+            val http = URL("http://$address/ask").openConnection() as HttpURLConnection
+            http.connectTimeout = 3000
+            http.readTimeout = 120000
+            http.doOutput = true
+            http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
+            http.setRequestProperty("Content-Type", "application/json")
+            http.outputStream.use { it.write(JSONObject().put("messages", messages).toString().toByteArray()) }
+            check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
+            say(JSONObject(http.inputStream.bufferedReader().readText()).getString("answer"))
+        } catch (e: Exception) {
+            val why = if (e.message == "wrong password") "The PC password is wrong" else "I couldn't get an answer from your PC"
+            say("$why, so this is Gemini. " + gemini.optString("content").trim())
+        }
     }
 
     /** Gemini with Google Search grounding, using the same key. */
@@ -426,9 +448,12 @@ open class MainActivity : Activity() {
                 "write" -> store.edit().putString(args.getString(0), args.getString(1).trim().let { if (it.isEmpty()) "" else "$it\n" }).apply()
                 "settings" -> return JSONArray()
                     .put(JSONArray().put("Gemini API key").put("GEMINI_API_KEY").put(store.getString("key", "")).put(JSONArray()))
+                    .put(JSONArray().put("PC address (blank = Gemini only)").put("PC_ADDRESS").put(store.getString("pc", "")).put(JSONArray()))
+                    .put(JSONArray().put("PC password").put("PC_PASSWORD").put(store.getString("pcPassword", "")).put(JSONArray()))
                     .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray())).toString()
                 "save" -> args.getJSONObject(0).let {
                     store.edit().putString("key", it.getString("GEMINI_API_KEY"))
+                        .putString("pc", it.getString("PC_ADDRESS")).putString("pcPassword", it.getString("PC_PASSWORD"))
                         .putString("model", it.getString("GEMINI_MODEL").ifBlank { MODEL }).apply()
                     runOnUiThread { recreate() }
                 }
