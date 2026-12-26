@@ -25,6 +25,15 @@ window.ui = {
     $('status').textContent = text;
     document.body.dataset.state = text === 'Muted' ? 'muted' : text.startsWith('Listening') ? 'listening' : text.endsWith('…') ? 'busy' : '';
   },
+  permissions() {
+    const answer = yes => { close(); call('permissions', yes); };
+    popup([
+      el('p', { textContent: 'Jarvis will ask for two permissions:' }),
+      el('p', { textContent: 'Location (approximate): to tell you the weather where you are. It is sent to Open-Meteo for the forecast.' }),
+      el('p', { textContent: 'Notifications: to show your reminders.' }),
+    ], [['Continue', () => answer(true)], ['Not now', () => answer(false)]]);
+    box.oncancel = e => { e.preventDefault(); answer(false); };
+  },
   ready() { $('talk').disabled = false; },
   ask(question) {
     const answer = a => { close(); call('answer', a); };

@@ -55,6 +55,8 @@ open class MainActivity : Activity() {
                     }
                 }
                 js("ui.ready()")
+                val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+                if (!tile && !store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
                 status("Ready")
                 if (store.getString("key", "").isNullOrBlank()) chat("Jarvis", "Open the Jarvis app, then add your Gemini API key in Settings.")
                 else if (tile && state == null) listen()
@@ -336,6 +338,12 @@ open class MainActivity : Activity() {
             when (name) {
                 "send" -> args.getString(0).let { runOnUiThread { send(it) } }
                 "press" -> runOnUiThread { listen() }
+                "permissions" -> {
+                    store.edit().putBoolean("explained", true).apply()
+                    if (args.getBoolean(0)) runOnUiThread {
+                        requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS), 4)
+                    }
+                }
                 "open" -> args.getString(0).let {
                     if (it.startsWith("https://")) runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
                 }
