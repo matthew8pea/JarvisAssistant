@@ -346,7 +346,7 @@ open class MainActivity : Activity() {
 
     private fun ask(past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
-            "Your only device actions are the set_timer and open_app tools. Use web_search for current or uncertain facts. " +
+            "Your only device actions are the set_timer and open_app tools. Answer general questions yourself from what you know. " +
             "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
             "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
@@ -358,7 +358,7 @@ open class MainActivity : Activity() {
         http.doOutput = true
         http.setRequestProperty("Authorization", "Bearer " + store.getString("key", ""))
         http.setRequestProperty("Content-Type", "application/json")
-        val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", JSONArray(TOOLS))
+        val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", toolsFor(text))
         http.outputStream.use { it.write(body.toString().toByteArray()) }
         check(http.responseCode == 200) {
             val detail = http.errorStream?.bufferedReader()?.readText().orEmpty()
@@ -378,6 +378,17 @@ open class MainActivity : Activity() {
                 return search(JSONObject(function.getString("arguments")).getString("query"))
         }
         return message
+    }
+
+    /** Web search is only offered when asked for, so ordinary questions reach the PC. */
+    private fun toolsFor(text: String): JSONArray {
+        val all = JSONArray(TOOLS)
+        if (Regex("\\b(search|google|look up|online)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) return all
+        val kept = JSONArray()
+        for (i in 0 until all.length()) all.getJSONObject(i).let {
+            if (it.getJSONObject("function").getString("name") != "web_search") kept.put(it)
+        }
+        return kept
     }
 
     /** Plain questions go to the PC. Gemini's own answer is the fallback. */
