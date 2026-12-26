@@ -7,6 +7,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
 import android.view.KeyEvent
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -106,18 +107,36 @@ open class MainActivity : Activity() {
             return reply(text, "I'll remember that.")
         }
         status("Thinking…")
-        val id = ++request
+        perform(++request, text, routine(text) ?: listOf(text))
+    }
+
+    /** The steps of a saved routine ("name: step; step"), or null. App launches go last. */
+    private fun routine(said: String): List<String>? {
+        val wanted = said.lowercase().trim(' ', '.', '!', '?').removePrefix("run ").removePrefix("start ")
+        val line = store.getString("routines", "")!!.lines()
+            .firstOrNull { ':' in it && it.substringBefore(':').trim().lowercase() == wanted } ?: return null
+        return line.substringAfter(':').split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            .sortedBy { it.startsWith("open ", true) }  // Android may block actions once another app is in front
+            .ifEmpty { null }
+    }
+
+    /** Runs one step at a time, then replies once with all the results. */
+    private fun perform(id: Int, said: String, steps: List<String>, done: List<String> = emptyList(), links: List<String> = emptyList()) {
         val past = history()
         thread {
-            val answer = runCatching { ask(past, text) }
+            val answer = runCatching { ask(past, steps.first()) }
             runOnUiThread {
                 if (id != request) return@runOnUiThread
-                answer.mapCatching { act(it) to it.optString("sources") }.onSuccess { (said, sources) ->
-                    reply(text, said)
-                    if (sources.isNotEmpty()) chat("Sources", sources)
+                answer.mapCatching { act(it) to it.optString("sources") }.onSuccess { (result, sources) ->
+                    val results = done + result
+                    val found = if (sources.isEmpty()) links else links + sources
+                    if (steps.size > 1) perform(id, said, steps.drop(1), results, found) else {
+                        reply(said, results.joinToString(" "))
+                        if (found.isNotEmpty()) chat("Sources", found.joinToString("\n"))
+                    }
                 }.onFailure {
                     status("Ready")
-                    chat("Jarvis", "That failed: ${it.message}")
+                    chat("Jarvis", (done + "That failed: ${it.message}").joinToString(" "))
                 }
             }
         }
@@ -145,9 +164,26 @@ open class MainActivity : Activity() {
                 "set_reminder" -> remind(args.getString("time"), args.getString("text"))
                 "media" -> media(args.getString("action"))
                 "set_volume" -> setVolume(args.getInt("percent"))
+                "list_reminders" -> listReminders()
+                "cancel_reminder" -> cancelReminders(args.getString("query"))
                 else -> "I can't do that yet."
             }
         }
+    }
+
+    private fun describe(reminder: Pair<Long, String>) = reminder.second + " on " +
+        Instant.ofEpochMilli(reminder.first).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEEE 'at' h:mm a"))
+
+    private fun listReminders(): String {
+        val all = Reminders.list(this)
+        return if (all.isEmpty()) "You have no reminders." else "Your reminders: " + all.joinToString("; ") { describe(it) } + "."
+    }
+
+    private fun cancelReminders(query: String): String {
+        val matches = Reminders.list(this).filter { query.equals("all", true) || it.second.contains(query, true) }
+        if (query.isBlank() || matches.isEmpty()) return "I couldn't find that reminder. " + listReminders()
+        matches.forEach { Reminders.cancel(this, it) }
+        return "Cancelled: " + matches.joinToString("; ") { describe(it) } + "."
     }
 
     private fun setTimer(seconds: Int): String {
@@ -349,8 +385,8 @@ open class MainActivity : Activity() {
                 }
                 "stop" -> runOnUiThread { request++; tts?.stop(); status("Ready") }
                 "toggle" -> { speak = args.getBoolean(1); return speak.toString() }
-                "read" -> return JSONObject.quote(store.getString("memory", ""))
-                "write" -> store.edit().putString("memory", args.getString(1).trim().let { if (it.isEmpty()) "" else "$it\n" }).apply()
+                "read" -> return JSONObject.quote(store.getString(args.getString(0), ""))
+                "write" -> store.edit().putString(args.getString(0), args.getString(1).trim().let { if (it.isEmpty()) "" else "$it\n" }).apply()
                 "settings" -> return JSONArray()
                     .put(JSONArray().put("Gemini API key").put("GEMINI_API_KEY").put(store.getString("key", "")).put(JSONArray()))
                     .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray())).toString()
@@ -366,6 +402,6 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
-        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }

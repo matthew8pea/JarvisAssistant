@@ -38,6 +38,18 @@ class Reminders : BroadcastReceiver() {
                 .setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entry.substringBefore('\t').toLong(), pending)
         }
 
+        fun list(context: Context) = saved(context)
+            .map { it.substringBefore('\t').toLong() to it.substringAfter('\t') }
+            .filter { it.first > System.currentTimeMillis() }.sortedBy { it.first }
+
+        fun cancel(context: Context, reminder: Pair<Long, String>) {
+            val entry = "${reminder.first}\t${reminder.second}"
+            val intent = Intent(context, Reminders::class.java).setAction(entry)
+            val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            context.getSystemService(AlarmManager::class.java).cancel(pending)
+            save(context, saved(context) - entry)
+        }
+
         fun add(context: Context, time: Long, text: String) {
             val entry = "$time\t$text"
             save(context, saved(context) + entry)
