@@ -14,12 +14,17 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.10.2" }
-      - name: Use the fixed signing key, if set
+      - name: Load the signing key
         env:
           KEY: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEY" ]; then mkdir -p ~/.android; echo "$KEY" | base64 -d > ~/.android/debug.keystore; fi
+          if [ -z "$KEY" ]; then echo "::error::The DEBUG_KEYSTORE_B64 secret is missing"; exit 1; fi
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/jarvis.jks"
+          echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis.jks" >> "$GITHUB_ENV"
       - run: gradle -p android assembleDebug
+      - name: Show which key signed the APK
+        run: |
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with: { name: Jarvis-apk, path: android/app/build/outputs/apk/debug/app-debug.apk }
       - name: Publish the APK under Releases
