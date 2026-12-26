@@ -108,8 +108,22 @@ class Api:
     def __init__(self, app):
         self._app = app
 
-    def send(self, text):
-        self._app.send(text)
+    def send(self, text, file=None):
+        if file:
+            self._app.jobs.put((text or "Summarize this file.", file))
+        else:
+            self._app.send(text)
+
+    def load_chats(self):
+        path = self._app.memory.log.parent / "chats.json"
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    def save_chats(self, text):
+        (self._app.memory.log.parent / "chats.json").write_text(text, encoding="utf-8")
+
+    def context(self, messages):
+        self._app.past = messages
+        self._app.use_past()
 
     def stop(self):
         self._app.stop()
@@ -196,6 +210,7 @@ class App:
         self.bridge = Bridge(self)
         self.muted, self.clip, self.tray = False, "", None
         self.ready, self.quitting, self.links = False, False, set()
+        self.past = None  # the open chat, for the model
         self.config = Config.load()
         setup_logger(level=self.config.log_level)
 
@@ -208,6 +223,52 @@ class App:
             threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()
         self.poll()
+
+    def use_past(self):
+        brain = getattr(getattr(self, "assistant", None), "brain", None)
+        if brain is None or self.past is None:
+            return
+        brain._history.clear()  # not clear_memory, which also records a reset
+        for who, text in self.past:
+            brain._remember("assistant" if who == "Jarvis" else "user", text)
+
+    def handle_file(self, text, file):
+        import base64
+        import io
+        import requests
+        self.bridge.stopped.clear()
+        self.show("You", f"{text} [{file['name']}]")
+        self.set_status("Reading…")
+        raw = base64.b64decode(file["data"])
+        model, message = self.config.ollama_model, {"role": "user", "content": text}
+        content = ""
+        if file["type"].startswith("image/"):
+            model, message["images"] = os.getenv("VISION_MODEL", "llava"), [file["data"]]
+        else:
+            if file["name"].lower().endswith(".pdf"):
+                from pypdf import PdfReader
+                content = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(raw)).pages)
+            else:
+                content = raw.decode("utf-8", "replace")
+            if not content.strip() or "\x00" in content:
+                return self.bridge.speak("I can't read text from that file.")
+            message["content"] = f"File {file['name']}:\n{content[:30000]}\n\nRequest: {text}"
+        answer = ""
+        # No tools are offered, so nothing written in the file can control the PC.
+        with requests.post(f"{self.config.ollama_base_url}/api/chat", stream=True, timeout=300, json={
+                "model": model, "messages": [message], "think": False, "stream": True,
+                "options": {"num_ctx": max(self.config.ollama_num_ctx, 8192)}}) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if self.bridge.stopped.is_set():
+                    break
+                if line:
+                    answer += json.loads(line).get("message", {}).get("content", "")
+                    self.events.put(("partial", answer))
+        brain = self.assistant.brain
+        brain._remember("user", f"{text}\n(Attached {file['name']}) {content[:3000]}")
+        brain._remember("assistant", answer)
+        self.bridge.speak(answer.strip() or "I couldn't get an answer about that file.")
 
     def closing(self):
         if self.tray and not self.quitting:
@@ -287,6 +348,8 @@ class App:
                 if data[0] == "Sources":
                     self.links.update(data[1].splitlines())
                 self.page("chat", *data)
+            elif kind == "partial":
+                self.page("partial", data[0])
             elif kind == "status":
                 self.page("status", data[0])
                 self.tray_status(data[0])
@@ -411,7 +474,7 @@ class App:
         brain.clear_memory = lambda: (clear(), self.memory.add("reset", ""))
         for e in old:
             brain._remember("assistant" if e["who"] == "Jarvis" else "user", e["text"])
-            self.show(e["who"], e["text"])
+        self.use_past()
         timers = register_extras(self, skills, self.assistant, self.memory.log.parent)
         register_app_volume(skills, brain.toolbox, config.dry_run)
         register_weather(skills, brain.toolbox)
@@ -440,7 +503,11 @@ class App:
             text = self.jobs.get()
             self.busy.set()
             try:
-                self.handle(text)
+                if isinstance(text, tuple):
+                    self.handle_file(*text)
+                    self.set_status("Ready")
+                else:
+                    self.handle(text)
             except Exception as exc:
                 self.assistant.logger.exception("Request failed")
                 self.show("Jarvis", f"That failed: {exc}")

@@ -49,3 +49,5 @@ body.android #min,body.android #x,body.android #grip{display:none}
 body.android #talk{width:128px;height:128px}
 body.tile #menu,body.tile #bar,body.tile #toggles{display:none}
 body.tile #core{display:flex}
+body.tile #chats{display:none}
+dialog p{margin:4px 0}

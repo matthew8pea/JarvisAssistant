@@ -29,6 +29,8 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +47,7 @@ open class MainActivity : Activity() {
     private lateinit var web: WebView
     private var tts: TextToSpeech? = null
     private var speak = true
+    private var picking: ValueCallback<Array<Uri>>? = null
     @Volatile private var request = 0  // Stop bumps this so late replies are dropped
     private val store by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
 
@@ -54,14 +57,18 @@ open class MainActivity : Activity() {
         web = WebView(this)
         web.setBackgroundColor(0xFF07141C.toInt())
         web.settings.javaScriptEnabled = true
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                picking?.onReceiveValue(null)
+                picking = callback
+                startActivityForResult(params.createIntent(), 5)
+                return true
+            }
+        }
         web.addJavascriptInterface(Bridge(), "JarvisAndroid")
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
-                if (tile) js("document.body.classList.add('tile')") else history().let {
-                    for (i in 0 until it.length()) it.getJSONObject(i).let { m ->
-                        chat(if (m.getString("role") == "user") "You" else "Jarvis", m.getString("content"))
-                    }
-                }
+                if (tile) js("document.body.classList.add('tile')")
                 js("ui.ready()")
                 val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
                 if (!tile && !store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
@@ -73,6 +80,11 @@ open class MainActivity : Activity() {
         setContentView(web)
         if (tile) window.setLayout(dp(420), dp(440))
         web.loadUrl("file:///android_asset/index.html")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::web.isInitialized) js("window.ui && ui.reload && ui.reload()")  // the tile may have added messages
     }
 
     override fun onDestroy() {
@@ -102,6 +114,11 @@ open class MainActivity : Activity() {
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (code == 5) {
+            picking?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data))
+            picking = null
+            return
+        }
         val heard = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (result == RESULT_OK && heard != null) send(heard) else status("I didn't catch that")
     }
@@ -131,7 +148,7 @@ open class MainActivity : Activity() {
     private fun perform(id: Int, said: String, steps: List<String>, done: List<String> = emptyList(), links: List<String> = emptyList()) {
         val past = history()
         thread {
-            val answer = runCatching { ask(past, steps.first()) }
+            val answer = runCatching { ask(id, past, steps.first()) }
             runOnUiThread {
                 if (id != request) return@runOnUiThread
                 answer.mapCatching { act(it) to it.optString("sources") }.onSuccess { (result, sources) ->
@@ -344,7 +361,7 @@ open class MainActivity : Activity() {
         }
     }
 
-    private fun ask(past: JSONArray, text: String): JSONObject {
+    private fun ask(id: Int, past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
             "Your only device actions are the set_timer and open_app tools. Answer general questions yourself from what you know. " +
             "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
@@ -358,18 +375,18 @@ open class MainActivity : Activity() {
         http.doOutput = true
         http.setRequestProperty("Authorization", "Bearer " + store.getString("key", ""))
         http.setRequestProperty("Content-Type", "application/json")
-        val body = JSONObject().put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", toolsFor(text))
+        val body = JSONObject().put("stream", true).put("model", store.getString("model", MODEL)).put("messages", messages).put("tools", toolsFor(text))
         http.outputStream.use { it.write(body.toString().toByteArray()) }
         check(http.responseCode == 200) {
             val detail = http.errorStream?.bufferedReader()?.readText().orEmpty()
             val reason = Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(detail)?.groupValues?.get(1)
             "error ${http.responseCode}. ${reason ?: "Check your key and model name."}"
         }
-        val message = JSONObject(http.inputStream.bufferedReader().readText())
-            .getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        // With a PC set up, Gemini's text is only the fallback, so it isn't shown live.
+        val message = readStream(id, http, store.getString("pc", "")!!.isBlank())
         // Searching is network work, so it happens here, off the UI thread.
         val calls = message.optJSONArray("tool_calls")
-        if (calls == null || calls.length() == 0) return fromPc(messages, message)
+        if (calls == null || calls.length() == 0) return fromPc(id, messages, message)
         for (i in 0 until calls.length()) {
             val function = calls.getJSONObject(i).getJSONObject("function")
             if (function.getString("name") == "get_weather")
@@ -378,6 +395,80 @@ open class MainActivity : Activity() {
                 return search(JSONObject(function.getString("arguments")).getString("query"))
         }
         return message
+    }
+
+    private fun partial(id: Int, text: String) = runOnUiThread {
+        if (id == request && !isDestroyed) web.evaluateJavascript("ui.partial(${JSONObject.quote(text)})", null)
+    }
+
+    /** Rebuilds one message from Gemini's streamed pieces. */
+    private fun readStream(id: Int, http: HttpURLConnection, show: Boolean): JSONObject {
+        val content = StringBuilder()
+        val calls = mutableListOf<Pair<StringBuilder, StringBuilder>>()  // name, arguments
+        http.inputStream.bufferedReader().forEachLine { line ->
+            if (!line.startsWith("data: {")) return@forEachLine
+            val delta = JSONObject(line.substring(6)).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                ?: return@forEachLine
+            if (!delta.isNull("content")) {
+                content.append(delta.getString("content"))
+                if (show) partial(id, content.toString())
+            }
+            val pieces = delta.optJSONArray("tool_calls") ?: return@forEachLine
+            for (i in 0 until pieces.length()) {
+                val piece = pieces.getJSONObject(i)
+                val function = piece.optJSONObject("function") ?: continue
+                if (function.has("name") || calls.isEmpty()) calls.add(StringBuilder() to StringBuilder())
+                calls.last().first.append(function.optString("name"))
+                calls.last().second.append(function.optString("arguments"))
+            }
+        }
+        val message = JSONObject().put("content", content.toString())
+        if (calls.isNotEmpty()) message.put("tool_calls", JSONArray(calls.map {
+            JSONObject().put("function", JSONObject().put("name", it.first.toString()).put("arguments", it.second.toString()))
+        }))
+        return message
+    }
+
+    /** Attachments go straight to Gemini with no tools, so a file can't make Jarvis act. */
+    private fun sendFile(asked: String, file: JSONObject) {
+        val text = asked.ifBlank { "Summarize this file." }
+        chat("You", "$text [${file.getString("name")}]")
+        status("Reading…")
+        val id = ++request
+        val type = file.getString("type").let { if (it.startsWith("image/") || it == "application/pdf") it else "text/plain" }
+        thread {
+            val answer = runCatching {
+                val model = store.getString("model", MODEL)
+                val http = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse").openConnection() as HttpURLConnection
+                http.connectTimeout = 15000
+                http.readTimeout = 90000
+                http.doOutput = true
+                http.setRequestProperty("x-goog-api-key", store.getString("key", ""))
+                http.setRequestProperty("Content-Type", "application/json")
+                val parts = JSONArray().put(JSONObject().put("text", text))
+                    .put(JSONObject().put("inline_data", JSONObject().put("mime_type", type).put("data", file.getString("data"))))
+                val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                http.outputStream.use { it.write(body.toString().toByteArray()) }
+                check(http.responseCode == 200) { "error ${http.responseCode}. Gemini couldn't read that file." }
+                val all = StringBuilder()
+                http.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.startsWith("data: {")) {
+                        val got = JSONObject(line.substring(6)).optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+                        for (i in 0 until got.length()) all.append(got.getJSONObject(i).optString("text"))
+                        partial(id, all.toString())
+                    }
+                }
+                all.toString().trim().ifEmpty { "Gemini didn't return an answer for that file." }
+            }
+            runOnUiThread {
+                if (id != request) return@runOnUiThread
+                answer.onSuccess { reply("$text [${file.getString("name")}]", it) }.onFailure {
+                    status("Ready")
+                    chat("Jarvis", "That failed: ${it.message}")
+                }
+            }
+        }
     }
 
     /** Web search is only offered when asked for, so ordinary questions reach the PC. */
@@ -392,7 +483,7 @@ open class MainActivity : Activity() {
     }
 
     /** Plain questions go to the PC. Gemini's own answer is the fallback. */
-    private fun fromPc(messages: JSONArray, gemini: JSONObject): JSONObject {
+    private fun fromPc(id: Int, messages: JSONArray, gemini: JSONObject): JSONObject {
         val host = store.getString("pc", "")!!.trim().removePrefix("http://").trimEnd('/')
         if (host.isEmpty()) return gemini
         return try {
@@ -405,7 +496,16 @@ open class MainActivity : Activity() {
             http.setRequestProperty("Content-Type", "application/json")
             http.outputStream.use { it.write(JSONObject().put("messages", messages).toString().toByteArray()) }
             check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
-            say(JSONObject(http.inputStream.bufferedReader().readText()).getString("answer"))
+            val answer = StringBuilder()
+            var done = false
+            http.inputStream.bufferedReader().forEachLine {
+                val part = JSONObject(it)
+                answer.append(part.optString("delta"))
+                done = done || part.optBoolean("done")
+                partial(id, answer.toString())
+            }
+            check(done && answer.isNotBlank()) { "PC error" }
+            say(answer.toString().trim())
         } catch (e: Exception) {
             val why = if (e.message == "wrong password") "The PC password is wrong" else "I couldn't get an answer from your PC"
             say("$why, so this is Gemini. " + gemini.optString("content").trim())
@@ -446,7 +546,20 @@ open class MainActivity : Activity() {
         fun call(name: String, json: String): String {
             val args = JSONArray(json)
             when (name) {
-                "send" -> args.getString(0).let { runOnUiThread { send(it) } }
+                "send" -> args.getString(0).let { said ->
+                    val file = args.optJSONObject(1)
+                    runOnUiThread { if (file == null) send(said) else sendFile(said, file) }
+                }
+                "load_chats" -> return JSONObject.quote(store.getString("chats", ""))
+                "save_chats" -> store.edit().putString("chats", args.getString(0)).apply()
+                "context" -> {
+                    val past = args.getJSONArray(0)
+                    val turns = JSONArray()
+                    for (i in 0 until past.length()) past.getJSONArray(i).let {
+                        turns.put(JSONObject().put("role", if (it.getString(0) == "You") "user" else "assistant").put("content", it.getString(1)))
+                    }
+                    store.edit().putString("history", turns.toString()).apply()
+                }
                 "press" -> runOnUiThread { listen() }
                 "permissions" -> {
                     store.edit().putBoolean("explained", true).apply()

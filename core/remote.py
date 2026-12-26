@@ -50,12 +50,20 @@ def start(config, password: str, port: int = PORT):
                     return self.reply(400, {"error": "bad request"})
                 messages = json.loads(self.rfile.read(size))["messages"]
                 system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text."}
-                result = requests.post(f"{config.ollama_base_url}/api/chat", timeout=110, json={
-                    "model": config.ollama_model, "stream": False, "think": False,
+                result = requests.post(f"{config.ollama_base_url}/api/chat", timeout=110, stream=True, json={
+                    "model": config.ollama_model, "stream": True, "think": False,
                     "messages": [system] + [m for m in messages if m.get("role") != "system"],
                     "options": {"num_ctx": config.ollama_num_ctx}})
                 result.raise_for_status()
-                self.reply(200, {"answer": result.json()["message"]["content"].strip()})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()  # no length: the reply ends when the connection closes
+                for line in result.iter_lines():
+                    if line:
+                        part = json.loads(line)
+                        out = {"delta": part.get("message", {}).get("content", ""), "done": part.get("done", False)}
+                        self.wfile.write(json.dumps(out).encode() + b"\n")
+                        self.wfile.flush()
             except Exception as error:
                 self.reply(500, {"error": str(error)[:200]})
 
