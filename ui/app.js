@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 // One place to talk to the host, so Android can plug in its own later.
-const call = (name, ...args) => window.pywebview.api[name](...args);
+const android = window.JarvisAndroid;
+const call = async (name, ...args) => android ? JSON.parse(android.call(name, JSON.stringify(args))) : window.pywebview.api[name](...args);
+if (android) document.body.classList.add('android');
 const box = $('box');
 
 function popup(body, buttons) {
@@ -14,7 +16,7 @@ const close = () => box.close();
 window.ui = {
   chat(who, text) {
     const msg = el('p', { className: who === 'You' ? 'msg you' : 'msg' }, el('b', { textContent: who }));
-    if (who === 'Sources') text.split('\n').forEach(u => msg.append(el('a', { textContent: u, tabIndex: 0, onclick: () => call('open', u) })));
+    if (who === 'Sources') text.split('\n').forEach(line => { const [u, title] = line.split('\t'); msg.append(el('a', { textContent: title || u, tabIndex: 0, onclick: () => call('open', u) })); });
     else msg.append(text);
     $('chat').append(msg);
     msg.scrollIntoView({ block: 'end' });
@@ -22,6 +24,15 @@ window.ui = {
   status(text) {
     $('status').textContent = text;
     document.body.dataset.state = text === 'Muted' ? 'muted' : text.startsWith('Listening') ? 'listening' : text.endsWith('…') ? 'busy' : '';
+  },
+  permissions() {
+    const answer = yes => { close(); call('permissions', yes); };
+    popup([
+      el('p', { textContent: 'Jarvis will ask for two permissions:' }),
+      el('p', { textContent: 'Location (approximate): to tell you the weather where you are. It is sent to Open-Meteo for the forecast.' }),
+      el('p', { textContent: 'Notifications: to show your reminders.' }),
+    ], [['Continue', () => answer(true)], ['Not now', () => answer(false)]]);
+    box.oncancel = e => { e.preventDefault(); answer(false); };
   },
   ready() { $('talk').disabled = false; },
   ask(question) {
@@ -39,7 +50,7 @@ async function editor(name, hint) {
 async function settings() {
   const inputs = {};
   const rows = (await call('settings')).map(([label, key, value, choices]) => {
-    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') ? 'password' : 'text' });
+    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') || key.endsWith('PASSWORD') ? 'password' : 'text' });
     const list = el('div', { className: 'options', hidden: true }, ...choices.filter(Boolean).map(c =>
       el('button', { type: 'button', textContent: c, onclick: () => { input.value = c; list.hidden = true; } })));
     const field = el('div', { className: 'field' }, el('label', { htmlFor: key, textContent: label }), input, list);
@@ -49,17 +60,18 @@ async function settings() {
   });
   const report = el('pre');
   popup([...rows, report], [
-    ['Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
+    [android ? 'Save' : 'Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
     ['Memory', () => editor('memory', 'One fact per line. Delete a line to forget it.')],
-    ['Routines', () => editor('routines', 'One per line:  game mode: open steam; set spotify to 30')],
+    ['Routines', () => editor('routines', 'One per line:  game mode: set volume to 80; open steam')],
+    ['Rules', () => editor('rules', 'One rule per line, like: keep answers to one sentence')],
     ['Folders', () => editor('folders', 'One folder path per line for Jarvis to search.')],
     ['Test microphones', async () => { report.textContent = 'Testing…'; report.textContent = await call('mic_test'); }],
     ['Close', close],
-  ]);
+  ].filter(([text]) => android ? !['Folders', 'Test microphones'].includes(text) : text !== 'Rules'));
   box.oncancel = null;
 }
 
-for (const [label, name, on] of [['Speak replies', 'speak_on', true], ['Plan first', 'plan_on', true], ['Wake word', 'wake_on', false], ['Gemini', 'cloud_on', false]]) {
+for (const [label, name, on] of [['Speak replies', 'speak_on', true], ['Plan first', 'plan_on', true], ['Wake word', 'wake_on', false], ['Gemini', 'cloud_on', false]].filter(t => !android || t[1] === 'speak_on')) {
   const check = el('input', { type: 'checkbox', checked: on });
   check.onchange = async () => { check.checked = await call('toggle', name, check.checked); };
   $('toggles').append(el('label', {}, check, ' ' + label));
