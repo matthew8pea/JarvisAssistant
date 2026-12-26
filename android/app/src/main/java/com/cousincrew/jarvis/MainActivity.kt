@@ -200,6 +200,10 @@ open class MainActivity : Activity() {
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(part))))
             .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
         http.outputStream.use { it.write(body.toString().toByteArray()) }
+        if (http.responseCode == 429) {  // over the limit, or search isn't on this plan
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(query))))
+            return JSONObject().put("content", "Gemini wouldn't run that search, so I opened it on Google.")
+        }
         check(http.responseCode == 200) { "web search error ${http.responseCode}." }
         val top = JSONObject(http.inputStream.bufferedReader().readText()).getJSONArray("candidates").getJSONObject(0)
         val parts = top.getJSONObject("content").getJSONArray("parts")
