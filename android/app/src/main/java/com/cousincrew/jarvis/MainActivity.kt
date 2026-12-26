@@ -1,6 +1,17 @@
 package com.cousincrew.jarvis
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.media.AudioManager
+import android.view.KeyEvent
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -129,6 +140,9 @@ open class MainActivity : Activity() {
             when (function.getString("name")) {
                 "set_timer" -> setTimer(args.getInt("seconds"))
                 "open_app" -> openApp(args.getString("name"))
+                "set_reminder" -> remind(args.getString("time"), args.getString("text"))
+                "media" -> media(args.getString("action"))
+                "set_volume" -> setVolume(args.getInt("percent"))
                 else -> "I can't do that yet."
             }
         }
@@ -158,10 +172,108 @@ open class MainActivity : Activity() {
         return "Opening ${match.first}."
     }
 
+    private fun allowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun remind(time: String, text: String): String {
+        val due = LocalDateTime.parse(time).atZone(ZoneId.systemDefault())
+        if (due.toInstant().toEpochMilli() <= System.currentTimeMillis()) return "That time has already passed."
+        Reminders.add(this, due.toInstant().toEpochMilli(), text)
+        val said = "I'll remind you ${due.format(DateTimeFormatter.ofPattern("EEEE 'at' h:mm a"))}: $text."
+        if (allowed(Manifest.permission.POST_NOTIFICATIONS)) return said
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        return "$said Allow notifications so you see it."
+    }
+
+    private fun media(action: String): String {
+        val audio = getSystemService(AudioManager::class.java)
+        fun volume(direction: Int) = audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        fun key(code: Int) {
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        when (action) {
+            "volume_up" -> repeat(2) { volume(AudioManager.ADJUST_RAISE) }
+            "volume_down" -> repeat(2) { volume(AudioManager.ADJUST_LOWER) }
+            "mute" -> volume(AudioManager.ADJUST_MUTE)
+            "unmute" -> volume(AudioManager.ADJUST_UNMUTE)
+            "play" -> key(KeyEvent.KEYCODE_MEDIA_PLAY)
+            "pause" -> key(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            "next" -> key(KeyEvent.KEYCODE_MEDIA_NEXT)
+            "previous" -> key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            else -> return "I can't do that yet."
+        }
+        return "Done."
+    }
+
+    private fun setVolume(percent: Int): String {
+        val audio = getSystemService(AudioManager::class.java)
+        val level = percent.coerceIn(0, 100)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * level / 100, AudioManager.FLAG_SHOW_UI)
+        return "Volume set to $level percent."
+    }
+
+    private fun say(text: String) = JSONObject().put("content", text)
+
+    /** Called off the UI thread. Uses the device location unless a place was named. */
+    private fun weather(place: String): JSONObject {
+        var name = "Where you are"
+        val latitude: Double
+        val longitude: Double
+        if (place.isBlank()) {
+            if (!allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                runOnUiThread { requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 3) }
+                return say("Allow location access, then ask me about the weather again.")
+            }
+            val here = location() ?: return say("I couldn't get your location. Check that Location is turned on.")
+            latitude = here.latitude
+            longitude = here.longitude
+        } else {
+            val found = getJson("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + Uri.encode(place.substringBefore(',')))
+                .optJSONArray("results")?.getJSONObject(0) ?: return say("I couldn't find a place called $place.")
+            name = found.getString("name")
+            latitude = found.getDouble("latitude")
+            longitude = found.getDouble("longitude")
+        }
+        val data = getJson("https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude" +
+            "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+            "&temperature_unit=fahrenheit&timezone=auto&forecast_days=1")
+        val now = data.getJSONObject("current")
+        val day = data.getJSONObject("daily")
+        fun first(key: String) = day.getJSONArray(key).optInt(0)
+        val sky = when (now.getInt("weather_code")) {
+            0 -> "clear"; 1, 2 -> "partly cloudy"; 3 -> "cloudy"; 45, 48 -> "foggy"
+            in 51..67, in 80..82 -> "rainy"; in 71..77, 85, 86 -> "snowy"; else -> "stormy"
+        }
+        return say("$name: ${now.getDouble("temperature_2m").toInt()} degrees and $sky. High ${first("temperature_2m_max")}, " +
+            "low ${first("temperature_2m_min")}, ${first("precipitation_probability_max")} percent chance of precipitation.")
+    }
+
+    private fun getJson(address: String): JSONObject {
+        val http = URL(address).openConnection() as HttpURLConnection
+        http.connectTimeout = 15000
+        http.readTimeout = 15000
+        check(http.responseCode == 200) { "weather error ${http.responseCode}." }
+        return JSONObject(http.inputStream.bufferedReader().readText())
+    }
+
+    private fun location(): Location? {
+        val manager = getSystemService(LocationManager::class.java)
+        if (!manager.isLocationEnabled) return null
+        val latch = CountDownLatch(1)
+        var found: Location? = null
+        try {
+            manager.getCurrentLocation(LocationManager.FUSED_PROVIDER, null, mainExecutor) { found = it; latch.countDown() }
+            latch.await(10, TimeUnit.SECONDS)
+            return found ?: manager.getLastKnownLocation(LocationManager.FUSED_PROVIDER)
+        } catch (e: SecurityException) {
+            return null
+        }
+    }
+
     private fun ask(past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
             "Your only device actions are the set_timer and open_app tools. Use web_search for current or uncertain facts. " +
-            "Never claim an action without calling its tool.\nRemembered facts:\n" + store.getString("memory", "")
+            "Never claim an action without calling its tool. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (i in 0 until past.length()) messages.put(past.get(i))
         messages.put(JSONObject().put("role", "user").put("content", text))
@@ -180,6 +292,8 @@ open class MainActivity : Activity() {
         val calls = message.optJSONArray("tool_calls") ?: return message
         for (i in 0 until calls.length()) {
             val function = calls.getJSONObject(i).getJSONObject("function")
+            if (function.getString("name") == "get_weather")
+                return weather(JSONObject(function.getString("arguments")).optString("place"))
             if (function.getString("name") == "web_search")
                 return search(JSONObject(function.getString("arguments")).getString("query"))
         }
@@ -244,6 +358,6 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
-        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer, length in seconds", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer, length in seconds", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Remind the user at a local time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}]"""
     }
 }
