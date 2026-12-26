@@ -63,10 +63,11 @@ async function settings() {
     [android ? 'Save' : 'Save and restart', () => call('save', Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])))],
     ['Memory', () => editor('memory', 'One fact per line. Delete a line to forget it.')],
     ['Routines', () => editor('routines', 'One per line:  game mode: set volume to 80; open steam')],
+    ['Rules', () => editor('rules', 'One rule per line, like: keep answers to one sentence')],
     ['Folders', () => editor('folders', 'One folder path per line for Jarvis to search.')],
     ['Test microphones', async () => { report.textContent = 'Testing…'; report.textContent = await call('mic_test'); }],
     ['Close', close],
-  ].filter(([text]) => !android || !['Folders', 'Test microphones'].includes(text)));
+  ].filter(([text]) => android ? !['Folders', 'Test microphones'].includes(text) : text !== 'Rules'));
   box.oncancel = null;
 }
 

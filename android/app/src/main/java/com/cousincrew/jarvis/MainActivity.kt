@@ -2,6 +2,8 @@ package com.cousincrew.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.SearchManager
+import android.provider.MediaStore
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
@@ -116,7 +118,7 @@ open class MainActivity : Activity() {
         val line = store.getString("routines", "")!!.lines()
             .firstOrNull { ':' in it && it.substringBefore(':').trim().lowercase() == wanted } ?: return null
         return line.substringAfter(':').split(';').map { it.trim() }.filter { it.isNotEmpty() }
-            .sortedBy { it.startsWith("open ", true) }  // Android may block actions once another app is in front
+            .sortedBy { it.startsWith("open ", true) || it.startsWith("play ", true) }  // Android may block actions once another app is in front
             .ifEmpty { null }
     }
 
@@ -166,6 +168,7 @@ open class MainActivity : Activity() {
                 "set_volume" -> setVolume(args.getInt("percent"))
                 "list_reminders" -> listReminders()
                 "cancel_reminder" -> cancelReminders(args.getString("query"))
+                "play_spotify" -> playSpotify(args.getString("query"))
                 else -> "I can't do that yet."
             }
         }
@@ -184,6 +187,16 @@ open class MainActivity : Activity() {
         if (query.isBlank() || matches.isEmpty()) return "I couldn't find that reminder. " + listReminders()
         matches.forEach { Reminders.cancel(this, it) }
         return "Cancelled: " + matches.joinToString("; ") { describe(it) } + "."
+    }
+
+    private fun playSpotify(query: String): String = try {
+        startActivity(Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            .setPackage("com.spotify.music")
+            .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            .putExtra(SearchManager.QUERY, query))
+        "Asking Spotify to play $query."
+    } catch (e: ActivityNotFoundException) {
+        "I couldn't find Spotify on this device."
     }
 
     private fun setTimer(seconds: Int): String {
@@ -311,7 +324,8 @@ open class MainActivity : Activity() {
     private fun ask(past: JSONArray, text: String): JSONObject {
         val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
             "Your only device actions are the set_timer and open_app tools. Use web_search for current or uncertain facts. " +
-            "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "")
+            "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
+            "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (i in 0 until past.length()) messages.put(past.get(i))
         messages.put(JSONObject().put("role", "user").put("content", text))
@@ -402,6 +416,6 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
-        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }
