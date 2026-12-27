@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -70,16 +71,41 @@ open class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 if (tile) js("document.body.classList.add('tile')")
                 js("ui.ready()")
-                val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
-                if (!tile && !store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
                 status("Ready")
-                if (store.getString("key", "").isNullOrBlank()) chat("Jarvis", "Open the Jarvis app, then add your Gemini API key in Settings.")
-                else if (tile && state == null) listen()
+                val noKey = store.getString("key", "").isNullOrBlank()
+                if (tile) {
+                    if (noKey) chat("Jarvis", "Open the Jarvis app to finish setup.")
+                    else if (state == null) listen()
+                } else if (noKey) js("ui.setup()")  // the setup tutorial, only without a saved key
+                else offerPermissions()
             }
         }
         setContentView(web)
         if (tile) window.setLayout(dp(420), dp(440))
         web.loadUrl("file:///android_asset/index.html")
+    }
+
+    private fun offerPermissions() {
+        val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        if (!store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
+    }
+
+    /** Asks Gemini about the chosen model, which fails if the key is wrong. */
+    private fun testKey(key: String) = thread {
+        val problem = runCatching {
+            val model = store.getString("model", MODEL)
+            val http = URL("https://generativelanguage.googleapis.com/v1beta/models/$model").openConnection() as HttpURLConnection
+            http.connectTimeout = 15000
+            http.readTimeout = 15000
+            http.setRequestProperty("x-goog-api-key", key)
+            when (val code = http.responseCode) {
+                200 -> ""
+                400, 401, 403 -> "Gemini rejected that key. Copy the whole key and try again."
+                404 -> "The model $model wasn't found. Check it in Settings."
+                else -> "Gemini answered with error $code. Try again in a moment."
+            }
+        }.getOrDefault("I couldn't reach Gemini. Check your internet connection.")
+        js("ui.tested(${JSONObject.quote(problem)})")
     }
 
     override fun onResume() {
@@ -566,6 +592,11 @@ open class MainActivity : Activity() {
                     store.edit().putString("history", turns.toString()).apply()
                 }
                 "press" -> runOnUiThread { listen() }
+                "paste" -> return JSONObject.quote(getSystemService(ClipboardManager::class.java)
+                    .primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty())
+                "test_key" -> testKey(args.getString(0))
+                "set_key" -> store.edit().putString("key", args.getString(0)).apply()
+                "setup_done" -> offerPermissions()
                 "permissions" -> {
                     store.edit().putBoolean("explained", true).apply()
                     if (args.getBoolean(0)) runOnUiThread {
