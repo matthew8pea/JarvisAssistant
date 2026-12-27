@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
 from skills.tools import ToolBox, _validated_web_url
+from skills.windows_basic import media_action
 
 PORT = 8765
 _MEDIA = ("play_pause", "next", "previous")
@@ -80,6 +81,11 @@ def command(toolbox, action: str, value: str) -> str:
             return "Dry run. I would close the app."
         # The request itself is the permission. Only the apps in _PROCESSES, and without forcing.
         return toolbox._close_app({"name": value})
+    if action == "lock_pc":
+        # Allowed without a yes at the PC: it only secures it.
+        return media_action("lock the computer", dry_run=toolbox.dry_run)
+    if action == "system_stats":
+        return toolbox.run("system_stats", {})
     if action == "open_link":
         return open_link(value, toolbox.dry_run)
     if action == "copy_text":
