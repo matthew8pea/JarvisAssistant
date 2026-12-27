@@ -3,12 +3,14 @@ import hmac
 import json
 import os
 import socket
+import subprocess
 import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
-from skills.tools import ToolBox
+from skills.tools import ToolBox, _validated_web_url
 
 PORT = 8765
 _MEDIA = ("play_pause", "next", "previous")
@@ -40,6 +42,29 @@ def set_level(value) -> str:
     return f"PC volume set to {level} percent."
 
 
+def open_link(value: str, dry_run: bool) -> str:
+    url = _validated_web_url(value)  # http and https only
+    if not url:
+        return "That isn't a web link."
+    if dry_run:
+        return "Dry run. I would open the link."
+    return "Opened the link." if webbrowser.open(url) else "I couldn't open the link."
+
+
+def copy_text(value: str, dry_run: bool) -> str:
+    if not value:
+        return "There was nothing to copy."
+    if dry_run:
+        return "Dry run. I would copy the text."
+    try:
+        # clip.exe ships with Windows. It only puts its input on the clipboard.
+        subprocess.run(["clip"], input=value.encode("utf-16"), check=True, timeout=10,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return "I couldn't copy that."
+    return "Copied to the clipboard."
+
+
 def command(toolbox, action: str, value: str) -> str:
     """Run one allowed action. Anything not listed here is refused."""
     if action in _MEDIA:
@@ -50,6 +75,10 @@ def command(toolbox, action: str, value: str) -> str:
         return "Dry run. I would set the volume." if toolbox.dry_run else set_level(value)
     if action == "open_app":
         return toolbox.run("open_app", {"name": value})
+    if action == "open_link":
+        return open_link(value, toolbox.dry_run)
+    if action == "copy_text":
+        return copy_text(value, toolbox.dry_run)
     return "The PC doesn't allow that."
 
 
