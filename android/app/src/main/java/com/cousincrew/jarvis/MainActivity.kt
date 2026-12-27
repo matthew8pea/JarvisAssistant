@@ -168,6 +168,9 @@ open class MainActivity : Activity() {
         }
         local(text)?.let { return reply(text, it) }
         status("Thinking…")
+        val query = Regex("^(?:please )?(?:search(?: the web| online| google)?(?: for)?|google|look up)\\b[:,]?\\s*(.+)", RegexOption.IGNORE_CASE)
+            .find(text.trim())?.groupValues?.get(1)
+        if (query != null && !store.getString("pc", "").isNullOrBlank()) return pcSearch(++request, text, query)
         perform(++request, text, routine(text) ?: listOf(text))
     }
 
@@ -629,34 +632,59 @@ open class MainActivity : Activity() {
     }
 
     /** Plain questions go to the PC. Gemini's own answer is the fallback. */
+    /** The PC searches and sums up the results. Falls back to the usual route if it can't. */
+    private fun pcSearch(id: Int, said: String, query: String) {
+        status("Searching…")
+        thread {
+            val result = runCatching { askPc(id, JSONObject().put("search", query)) }
+            runOnUiThread {
+                if (id != request) return@runOnUiThread
+                result.onSuccess {
+                    reply(said, it.getString("content"))
+                    if (it.optString("sources").isNotEmpty()) chat("Sources", it.getString("sources"))
+                }.onFailure {
+                    chat("Jarvis", "I couldn't search through your PC.")
+                    perform(id, said, listOf(said))
+                }
+            }
+        }
+    }
+
     private fun fromPc(id: Int, messages: JSONArray, gemini: JSONObject): JSONObject {
         val host = store.getString("pc", "")!!.trim().removePrefix("http://").trimEnd('/')
         if (host.isEmpty()) return gemini
         return try {
-            val address = if (':' in host) host else "$host:8765"
-            val http = URL("http://$address/ask").openConnection() as HttpURLConnection
-            http.connectTimeout = 3000
-            http.readTimeout = 120000
-            http.doOutput = true
-            http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
-            http.setRequestProperty("Content-Type", "application/json")
-            http.outputStream.use { it.write(JSONObject().put("messages", messages).put("persona", persona() + "\nRemembered facts:\n" + store.getString("memory", "") +
-                "\nThe user's rules:\n" + store.getString("rules", "")).toString().toByteArray()) }
-            check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
-            val answer = StringBuilder()
-            var done = false
-            http.inputStream.bufferedReader().forEachLine {
-                val part = JSONObject(it)
-                answer.append(part.optString("delta"))
-                done = done || part.optBoolean("done")
-                partial(id, answer.toString())
-            }
-            check(done && answer.isNotBlank()) { "PC error" }
-            say(answer.toString().trim())
+            askPc(id, JSONObject().put("messages", messages))
         } catch (e: Exception) {
             val why = if (e.message == "wrong password") "The PC password is wrong" else "I couldn't get an answer from your PC"
             say("$why, so this is Gemini. " + gemini.optString("content").trim())
         }
+    }
+
+    private fun askPc(id: Int, request: JSONObject): JSONObject {
+        val host = store.getString("pc", "")!!.trim().removePrefix("http://").trimEnd('/')
+        val address = if (':' in host) host else "$host:8765"
+        val http = URL("http://$address/ask").openConnection() as HttpURLConnection
+        http.connectTimeout = 3000
+        http.readTimeout = 120000
+        http.doOutput = true
+        http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
+        http.setRequestProperty("Content-Type", "application/json")
+        http.outputStream.use { it.write(request.put("persona", persona() + "\nRemembered facts:\n" + store.getString("memory", "") +
+            "\nThe user's rules:\n" + store.getString("rules", "")).toString().toByteArray()) }
+        check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
+        val answer = StringBuilder()
+        var sources = ""
+        var done = false
+        http.inputStream.bufferedReader().forEachLine {
+            val part = JSONObject(it)
+            answer.append(part.optString("delta"))
+            done = done || part.optBoolean("done")
+            sources = part.optString("sources", sources)
+            partial(id, answer.toString())
+        }
+        check(done && answer.isNotBlank()) { "PC error" }
+        return say(answer.toString().trim()).put("sources", sources)
     }
 
     /** Gemini with Google Search grounding, using the same key. */

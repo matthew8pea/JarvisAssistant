@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
+from brain.ollama_brain import _web_note
 from skills.tools import ToolBox, _validated_web_url
 from skills.windows_basic import media_action
 
@@ -136,13 +137,20 @@ def start(config, password: str, port: int = PORT):
                     toolbox = ToolBox(None, lambda question: False, dry_run=config.dry_run)
                     said = command(toolbox, str(body.get("action", "")), str(body.get("value", "")))
                     return self.reply(200, {"said": said})
-                messages = body["messages"]
+                query, sources = str(body.get("search", "")).strip()[:500], []
+                if query:  # search here for free, then let the model sum it up
+                    toolbox = ToolBox(None, lambda question: False, dry_run=config.dry_run)
+                    found = toolbox._web_results({"query": query})
+                    sources = getattr(toolbox, "sources", [])
+                    messages = [{"role": "user", "content": f"{query}\n\n{_web_note(found)}"}]
+                else:
+                    messages = body["messages"]
                 system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text. "
                           + str(body.get("persona", ""))[:8000]}
                 result = requests.post(f"{config.ollama_base_url}/api/chat", timeout=110, stream=True, json={
                     "model": config.ollama_model, "stream": True, "think": False,
                     "messages": [system] + [m for m in messages if m.get("role") != "system"],
-                    "options": {"num_ctx": config.ollama_num_ctx}})
+                    "options": {"num_ctx": max(config.ollama_num_ctx, 8192) if query else config.ollama_num_ctx}})
                 result.raise_for_status()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-ndjson")
@@ -151,6 +159,8 @@ def start(config, password: str, port: int = PORT):
                     if line:
                         part = json.loads(line)
                         out = {"delta": part.get("message", {}).get("content", ""), "done": part.get("done", False)}
+                        if out["done"] and sources:
+                            out["sources"] = "\n".join(sources)
                         self.wfile.write(json.dumps(out).encode() + b"\n")
                         self.wfile.flush()
             except Exception as error:
