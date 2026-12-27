@@ -228,6 +228,7 @@ open class MainActivity : Activity() {
                 "list_reminders" -> listReminders()
                 "cancel_reminder" -> cancelReminders(args.getString("query"))
                 "play_spotify" -> playSpotify(args.getString("query"))
+                "pc_command" -> "Ask for PC actions on their own."
                 else -> "I can't do that yet."
             }
         }
@@ -428,6 +429,10 @@ open class MainActivity : Activity() {
         // Searching is network work, so it happens here, off the UI thread.
         val calls = message.optJSONArray("tool_calls")
         if (calls == null || calls.length() == 0) return fromPc(id, messages, message)
+        // PC commands are network work too.
+        val functions = (0 until calls.length()).map { calls.getJSONObject(it).getJSONObject("function") }
+        if (functions.all { it.getString("name") == "pc_command" })
+            return say(functions.joinToString(" ") { pcCommand(JSONObject(it.getString("arguments"))) })
         for (i in 0 until calls.length()) {
             val function = calls.getJSONObject(i).getJSONObject("function")
             if (function.getString("name") == "get_weather")
@@ -513,13 +518,40 @@ open class MainActivity : Activity() {
         }
     }
 
-    /** Web search is only offered when asked for, so ordinary questions reach the PC. */
+    /** Sends one command to Jarvis on the PC. Call off the UI thread. */
+    private fun pcCommand(args: JSONObject): String {
+        val host = store.getString("pc", "")!!.trim().removePrefix("http://").trimEnd('/')
+        if (host.isEmpty()) return "Add your PC address in Settings first."
+        return try {
+            val address = if (':' in host) host else "$host:8765"
+            val http = URL("http://$address/command").openConnection() as HttpURLConnection
+            http.connectTimeout = 3000
+            http.readTimeout = 20000
+            http.doOutput = true
+            http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
+            http.setRequestProperty("Content-Type", "application/json")
+            http.outputStream.use { it.write(args.toString().toByteArray()) }
+            when (http.responseCode) {
+                200 -> JSONObject(http.inputStream.bufferedReader().readText()).getString("said")
+                401 -> "The PC password is wrong."
+                400 -> "Update and restart Jarvis on your PC."
+                else -> "Your PC couldn't do that."
+            }
+        } catch (e: Exception) {
+            "I couldn't reach your PC."
+        }
+    }
+
+    /** Web search and PC control are only offered when asked for, so ordinary questions reach the PC. */
     private fun toolsFor(text: String): JSONArray {
         val all = JSONArray(TOOLS)
-        if (Regex("\\b(search|google|look up|online)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) return all
+        fun said(words: String) = Regex("\\b($words)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val search = said("search|google|look up|online")
+        val pc = said("pc|computer") && store.getString("pc", "")!!.isNotBlank()
         val kept = JSONArray()
         for (i in 0 until all.length()) all.getJSONObject(i).let {
-            if (it.getJSONObject("function").getString("name") != "web_search") kept.put(it)
+            val name = it.getJSONObject("function").getString("name")
+            if ((name != "web_search" || search) && (name != "pc_command" || pc)) kept.put(it)
         }
         return kept
     }
@@ -647,6 +679,6 @@ open class MainActivity : Activity() {
         const val MODEL = "gemini-3.5-flash-lite"
         const val PERSONALITY = "Speak like a composed British butler: polite, precise and quietly witty. " +
             "Call the user sir unless they ask for something else. Never let the wit get in the way of the answer."
-        const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "pc_command", "description": "Control the user's Windows PC, not this phone", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["play_pause", "next", "previous", "volume_up", "volume_down", "mute", "unmute", "set_volume", "open_app"]}, "value": {"type": "string", "description": "App name for open_app, or 0 to 100 for set_volume"}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }

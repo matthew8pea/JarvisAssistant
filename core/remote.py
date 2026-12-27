@@ -1,4 +1,4 @@
-"""Lets your phone ask this PC's local model. It only chats: it can't control the PC."""
+"""Lets your phone ask this PC's local model, and run a fixed list of PC commands."""
 import hmac
 import json
 import os
@@ -8,7 +8,49 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
+from skills.tools import ToolBox
+
 PORT = 8765
+_MEDIA = ("play_pause", "next", "previous")
+_VOLUME = {"volume_up": "up", "volume_down": "down", "mute": "mute", "unmute": "unmute"}
+
+
+def set_level(value) -> str:
+    """Set the PC's main volume, 0 to 100."""
+    try:
+        level = max(0, min(100, int(str(value).strip().rstrip("%"))))
+    except ValueError:
+        return "Give a volume from 0 to 100."
+    try:
+        import comtypes
+        from pycaw.pycaw import AudioUtilities
+
+        comtypes.CoInitialize()  # each request runs on its own thread
+        speakers = AudioUtilities.GetSpeakers()
+        volume = getattr(speakers, "EndpointVolume", None)
+        if volume is None:  # older pycaw
+            from ctypes import POINTER, cast
+            from pycaw.pycaw import IAudioEndpointVolume
+
+            raw = speakers.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+            volume = cast(raw, POINTER(IAudioEndpointVolume))
+        volume.SetMasterVolumeLevelScalar(level / 100, None)
+    except (ImportError, OSError):
+        return "I couldn't set the PC volume."
+    return f"PC volume set to {level} percent."
+
+
+def command(toolbox, action: str, value: str) -> str:
+    """Run one allowed action. Anything not listed here is refused."""
+    if action in _MEDIA:
+        return toolbox.run("media_key", {"action": action})
+    if action in _VOLUME:
+        return toolbox.run("set_volume", {"action": _VOLUME[action]})
+    if action == "set_volume":
+        return "Dry run. I would set the volume." if toolbox.dry_run else set_level(value)
+    if action == "open_app":
+        return toolbox.run("open_app", {"name": value})
+    return "The PC doesn't allow that."
 
 
 def address() -> str:
@@ -22,7 +64,7 @@ def address() -> str:
 
 
 def start(config, password: str, port: int = PORT):
-    """Serve POST /ask in the background. No password means no server."""
+    """Serve POST /ask and /command in the background. No password means no server."""
     if not password:
         return None
 
@@ -46,9 +88,14 @@ def start(config, password: str, port: int = PORT):
                 return self.reply(401, {"error": "wrong password"})
             try:
                 size = int(self.headers.get("Content-Length", 0))
-                if self.path != "/ask" or not 0 < size <= 100_000:
+                if self.path not in ("/ask", "/command") or not 0 < size <= 100_000:
                     return self.reply(400, {"error": "bad request"})
                 body = json.loads(self.rfile.read(size))
+                if self.path == "/command":
+                    # A new ToolBox each time, so edits to apps.json apply at once.
+                    toolbox = ToolBox(None, lambda question: False, dry_run=config.dry_run)
+                    said = command(toolbox, str(body.get("action", "")), str(body.get("value", "")))
+                    return self.reply(200, {"said": said})
                 messages = body["messages"]
                 system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text. "
                           + str(body.get("persona", ""))[:8000]}
