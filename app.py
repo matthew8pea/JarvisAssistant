@@ -19,6 +19,7 @@ from core.folder_search import ASKS, search
 from core.logger import setup_logger
 from core.memory import Memory, learn, make_plan, needs_plan
 from core import remote
+from core import sync
 from core import settings_window as prefs
 from core.settings_window import KEYS, relaunch
 from audio.phrases import normalize_text
@@ -165,6 +166,7 @@ class Api:
     def write(self, name, text):
         text = text.strip()
         self._app.file(name).write_text(text + "\n" if text else "", encoding="utf-8")
+        self._app.sync_now.set()
 
     def settings(self):
         config = self._app.config
@@ -179,6 +181,9 @@ class Api:
             ("Weather city (blank = auto)", "WEATHER_CITY", os.getenv("WEATHER_CITY", ""), []),
             (f"Phone password (blank = off). PC address: {remote.address()}", "JARVIS_REMOTE_PASSWORD",
              os.getenv("JARVIS_REMOTE_PASSWORD", ""), []),
+            ("Personality (blank = classic Jarvis)", "PERSONALITY", os.getenv("PERSONALITY", ""), []),
+            ("Sync repo, private (owner/name)", "JARVIS_SYNC_REPO", os.getenv("JARVIS_SYNC_REPO", ""), []),
+            ("Sync token", "JARVIS_SYNC_TOKEN", os.getenv("JARVIS_SYNC_TOKEN", ""), []),
             ("Gemini API key", "GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""), []),
             ("Gemini model", "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), prefs.gemini_models()),
         ]
@@ -211,6 +216,8 @@ class App:
         self.muted, self.clip, self.tray = False, "", None
         self.ready, self.quitting, self.links = False, False, set()
         self.past = None  # the open chat, for the model
+        self.sync_now = threading.Event()
+        os.environ["JARVIS_RULES_FILE"] = str(self.file("rules"))
         self.config = Config.load()
         setup_logger(level=self.config.log_level)
 
@@ -218,11 +225,32 @@ class App:
         """Started by pywebview once its window loop is up."""
         self.window.events.loaded.wait()
         self.make_tray()
+        threading.Thread(target=self.keep_synced, daemon=True).start()
         remote.start(self.config, os.getenv("JARVIS_REMOTE_PASSWORD", ""))
         if sys.platform == "win32":
             threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()
         self.poll()
+
+    def keep_synced(self):
+        """Every minute, and right after an edit."""
+        said = ""
+        while True:
+            self.sync_now.clear()
+            repo, token = os.getenv("JARVIS_SYNC_REPO", "").strip(), os.getenv("JARVIS_SYNC_TOKEN", "").strip()
+            if repo and token:
+                problem = ""
+                try:
+                    sync.sync(repo, token, {n: self.file(n) for n in ("memory", "routines", "rules")},
+                              self.memory.log.parent / "sync_state.json")
+                except RuntimeError as error:
+                    problem = f"Sync: {error}"
+                except Exception:
+                    problem = "Sync: couldn't reach GitHub."
+                if problem and problem != said:
+                    self.show("Jarvis", problem)
+                said = problem
+            self.sync_now.wait(60)
 
     def use_past(self):
         brain = getattr(getattr(self, "assistant", None), "brain", None)
@@ -277,6 +305,7 @@ class App:
 
     def file(self, name):
         return {"memory": self.memory.facts_file, "routines": self.memory.routines_file,
+                "rules": self.memory.log.parent / "rules.txt",
                 "folders": self.memory.log.parent / "folders.txt"}[name]
 
     def restart(self):

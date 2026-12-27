@@ -35,6 +35,35 @@ window.ui = {
     box.oncancel = e => { e.preventDefault(); answer(false); };
   },
   ready() { $('talk').disabled = false; },
+  setup() {
+    const key = el('input', { id: 'setup-key', type: 'password', autocomplete: 'off' });
+    const note = el('pre');
+    const done = () => { close(); call('setup_done'); };
+    ui.tested = async problem => {
+      if (!box.contains(key)) return;  // setup was skipped while the test ran
+      if (problem) { note.textContent = problem; return; }
+      await call('set_key', key.value.trim());
+      done();
+      ui.chat('Jarvis', 'Your key works and is saved. Tap the talk button to begin.');
+    };
+    popup([
+      el('p', { textContent: 'Welcome to Jarvis. It needs a Gemini API key from Google.' }),
+      el('p', { textContent: '1. Tap Get a key, sign in, create an API key and copy it.' }),
+      el('p', { textContent: '2. Come back and tap Paste.' }),
+      el('p', { textContent: '3. Tap Test and finish.' }),
+      key, note,
+    ], [
+      ['Get a key', () => call('open', 'https://aistudio.google.com/apikey')],
+      ['Paste', async () => { key.value = await call('paste'); note.textContent = key.value ? '' : 'Nothing to paste. Copy your key first.'; }],
+      ['Test and finish', () => {
+        const value = key.value.trim();
+        note.textContent = value ? 'Testing…' : 'Paste your key first.';
+        if (value) call('test_key', value);
+      }],
+      ['Skip', done],
+    ]);
+    box.oncancel = e => { e.preventDefault(); done(); };
+  },
   ask(question) {
     const answer = a => { close(); call('answer', a); };
     popup([el('pre', { textContent: question })], [['Allow', () => answer('yes')], ['Cancel', () => answer('no')]]);
@@ -50,7 +79,7 @@ async function editor(name, hint) {
 async function settings() {
   const inputs = {};
   const rows = (await call('settings')).map(([label, key, value, choices]) => {
-    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') || key.endsWith('PASSWORD') ? 'password' : 'text' });
+    const input = inputs[key] = el('input', { id: key, value, autocomplete: 'off', type: key.endsWith('API_KEY') || key.endsWith('PASSWORD') || key.endsWith('TOKEN') ? 'password' : 'text' });
     const list = el('div', { className: 'options', hidden: true }, ...choices.filter(Boolean).map(c =>
       el('button', { type: 'button', textContent: c, onclick: () => { input.value = c; list.hidden = true; } })));
     const field = el('div', { className: 'field' }, el('label', { htmlFor: key, textContent: label }), input, list);
@@ -67,7 +96,7 @@ async function settings() {
     ['Folders', () => editor('folders', 'One folder path per line for Jarvis to search.')],
     ['Test microphones', async () => { report.textContent = 'Testing…'; report.textContent = await call('mic_test'); }],
     ['Close', close],
-  ].filter(([text]) => android ? !['Folders', 'Test microphones'].includes(text) : text !== 'Rules'));
+  ].filter(([text]) => android ? !['Folders', 'Test microphones'].includes(text) : true));
   box.oncancel = null;
 }
 

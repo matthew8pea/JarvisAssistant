@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -70,11 +71,13 @@ open class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 if (tile) js("document.body.classList.add('tile')")
                 js("ui.ready()")
-                val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
-                if (!tile && !store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
                 status("Ready")
-                if (store.getString("key", "").isNullOrBlank()) chat("Jarvis", "Open the Jarvis app, then add your Gemini API key in Settings.")
-                else if (tile && state == null) listen()
+                val noKey = store.getString("key", "").isNullOrBlank()
+                if (tile) {
+                    if (noKey) chat("Jarvis", "Open the Jarvis app to finish setup.")
+                    else if (state == null) listen()
+                } else if (noKey) js("ui.setup()")  // the setup tutorial, only without a saved key
+                else offerPermissions()
             }
         }
         setContentView(web)
@@ -82,9 +85,41 @@ open class MainActivity : Activity() {
         web.loadUrl("file:///android_asset/index.html")
     }
 
+    private fun offerPermissions() {
+        val wanted = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        if (!store.getBoolean("explained", false) && !wanted.all { allowed(it) }) js("ui.permissions()")
+    }
+
+    /** Asks Gemini about the chosen model, which fails if the key is wrong. */
+    private fun testKey(key: String) = thread {
+        val problem = runCatching {
+            val model = store.getString("model", MODEL)
+            val http = URL("https://generativelanguage.googleapis.com/v1beta/models/$model").openConnection() as HttpURLConnection
+            http.connectTimeout = 15000
+            http.readTimeout = 15000
+            http.setRequestProperty("x-goog-api-key", key)
+            when (val code = http.responseCode) {
+                200 -> ""
+                400, 401, 403 -> "Gemini rejected that key. Copy the whole key and try again."
+                404 -> "The model $model wasn't found. Check it in Settings."
+                else -> "Gemini answered with error $code. Try again in a moment."
+            }
+        }.getOrDefault("I couldn't reach Gemini. Check your internet connection.")
+        js("ui.tested(${JSONObject.quote(problem)})")
+    }
+
     override fun onResume() {
         super.onResume()
+        syncNow()
         if (::web.isInitialized) js("window.ui && ui.reload && ui.reload()")  // the tile may have added messages
+    }
+
+    private var syncProblem: String? = null
+
+    private fun syncNow() = thread {
+        val problem = Sync.run(store)
+        if (problem != null && problem != syncProblem) chat("Jarvis", problem)
+        syncProblem = problem
     }
 
     override fun onDestroy() {
@@ -128,6 +163,7 @@ open class MainActivity : Activity() {
         if (text.startsWith("remember ", ignoreCase = true)) {
             val facts = store.getString("memory", "") + text.substring(9).trim() + "\n"
             store.edit().putString("memory", facts).apply()
+            syncNow()
             return reply(text, "I'll remember that.")
         }
         status("Thinking…")
@@ -148,6 +184,7 @@ open class MainActivity : Activity() {
     private fun perform(id: Int, said: String, steps: List<String>, done: List<String> = emptyList(), links: List<String> = emptyList()) {
         val past = history()
         thread {
+            Sync.run(store, false)  // pick up other devices' facts and rules first
             val answer = runCatching { ask(id, past, steps.first()) }
             runOnUiThread {
                 if (id != request) return@runOnUiThread
@@ -305,6 +342,10 @@ open class MainActivity : Activity() {
 
     private fun say(text: String) = JSONObject().put("content", text)
 
+    /** The user's own personality from Settings, or the Jarvis one when blank. */
+    private fun persona() = "Your name is Jarvis, a voice assistant. " +
+        store.getString("personality", "")!!.ifBlank { PERSONALITY }
+
     /** Called off the UI thread. Uses the device location unless a place was named. */
     private fun weather(place: String): JSONObject {
         var name = "Where you are"
@@ -362,8 +403,8 @@ open class MainActivity : Activity() {
     }
 
     private fun ask(id: Int, past: JSONArray, text: String): JSONObject {
-        val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
-            "Your only device actions are the set_timer and open_app tools. Answer general questions yourself from what you know. " +
+        val system = persona() + " Keep replies short, since they are read aloud. Answer in plain text. " +
+            "Your only device actions are the tools you are given. Answer general questions yourself from what you know. " +
             "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
             "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
@@ -448,6 +489,7 @@ open class MainActivity : Activity() {
                 val parts = JSONArray().put(JSONObject().put("text", text))
                     .put(JSONObject().put("inline_data", JSONObject().put("mime_type", type).put("data", file.getString("data"))))
                 val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                    .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", persona()))))
                 http.outputStream.use { it.write(body.toString().toByteArray()) }
                 check(http.responseCode == 200) { "error ${http.responseCode}. Gemini couldn't read that file." }
                 val all = StringBuilder()
@@ -494,7 +536,8 @@ open class MainActivity : Activity() {
             http.doOutput = true
             http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
             http.setRequestProperty("Content-Type", "application/json")
-            http.outputStream.use { it.write(JSONObject().put("messages", messages).toString().toByteArray()) }
+            http.outputStream.use { it.write(JSONObject().put("messages", messages).put("persona", persona() + "\nRemembered facts:\n" + store.getString("memory", "") +
+                "\nThe user's rules:\n" + store.getString("rules", "")).toString().toByteArray()) }
             check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
             val answer = StringBuilder()
             var done = false
@@ -561,6 +604,11 @@ open class MainActivity : Activity() {
                     store.edit().putString("history", turns.toString()).apply()
                 }
                 "press" -> runOnUiThread { listen() }
+                "paste" -> return JSONObject.quote(getSystemService(ClipboardManager::class.java)
+                    .primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty())
+                "test_key" -> testKey(args.getString(0))
+                "set_key" -> store.edit().putString("key", args.getString(0)).apply()
+                "setup_done" -> offerPermissions()
                 "permissions" -> {
                     store.edit().putBoolean("explained", true).apply()
                     if (args.getBoolean(0)) runOnUiThread {
@@ -573,16 +621,21 @@ open class MainActivity : Activity() {
                 "stop" -> runOnUiThread { request++; tts?.stop(); status("Ready") }
                 "toggle" -> { speak = args.getBoolean(1); return speak.toString() }
                 "read" -> return JSONObject.quote(store.getString(args.getString(0), ""))
-                "write" -> store.edit().putString(args.getString(0), args.getString(1).trim().let { if (it.isEmpty()) "" else "$it\n" }).apply()
+                "write" -> store.edit().putString(args.getString(0), args.getString(1).trim().let { if (it.isEmpty()) "" else "$it\n" }).apply().also { syncNow() }
                 "settings" -> return JSONArray()
                     .put(JSONArray().put("Gemini API key").put("GEMINI_API_KEY").put(store.getString("key", "")).put(JSONArray()))
                     .put(JSONArray().put("PC address (blank = Gemini only)").put("PC_ADDRESS").put(store.getString("pc", "")).put(JSONArray()))
                     .put(JSONArray().put("PC password").put("PC_PASSWORD").put(store.getString("pcPassword", "")).put(JSONArray()))
-                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray())).toString()
+                    .put(JSONArray().put("Sync repo, private (owner/name)").put("SYNC_REPO").put(store.getString("syncRepo", "")).put(JSONArray()))
+                    .put(JSONArray().put("Sync token").put("SYNC_TOKEN").put(store.getString("syncToken", "")).put(JSONArray()))
+                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray()))
+                    .put(JSONArray().put("Personality (blank = classic Jarvis)").put("PERSONALITY").put(store.getString("personality", "")).put(JSONArray())).toString()
                 "save" -> args.getJSONObject(0).let {
                     store.edit().putString("key", it.getString("GEMINI_API_KEY"))
                         .putString("pc", it.getString("PC_ADDRESS")).putString("pcPassword", it.getString("PC_PASSWORD"))
-                        .putString("model", it.getString("GEMINI_MODEL").ifBlank { MODEL }).apply()
+                        .putString("model", it.getString("GEMINI_MODEL").ifBlank { MODEL })
+                        .putString("personality", it.getString("PERSONALITY"))
+                        .putString("syncRepo", it.getString("SYNC_REPO")).putString("syncToken", it.getString("SYNC_TOKEN")).apply()
                     runOnUiThread { recreate() }
                 }
             }
@@ -592,6 +645,8 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
+        const val PERSONALITY = "Speak like a composed British butler: polite, precise and quietly witty. " +
+            "Call the user sir unless they ask for something else. Never let the wit get in the way of the answer."
         const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }

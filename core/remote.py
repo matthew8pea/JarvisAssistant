@@ -48,8 +48,10 @@ def start(config, password: str, port: int = PORT):
                 size = int(self.headers.get("Content-Length", 0))
                 if self.path != "/ask" or not 0 < size <= 100_000:
                     return self.reply(400, {"error": "bad request"})
-                messages = json.loads(self.rfile.read(size))["messages"]
-                system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text."}
+                body = json.loads(self.rfile.read(size))
+                messages = body["messages"]
+                system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text. "
+                          + str(body.get("persona", ""))[:8000]}
                 result = requests.post(f"{config.ollama_base_url}/api/chat", timeout=110, stream=True, json={
                     "model": config.ollama_model, "stream": True, "think": False,
                     "messages": [system] + [m for m in messages if m.get("role") != "system"],
