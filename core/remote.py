@@ -75,6 +75,11 @@ def command(toolbox, action: str, value: str) -> str:
         return "Dry run. I would set the volume." if toolbox.dry_run else set_level(value)
     if action == "open_app":
         return toolbox.run("open_app", {"name": value})
+    if action == "close_app":
+        if toolbox.dry_run:
+            return "Dry run. I would close the app."
+        # The request itself is the permission. Only the apps in _PROCESSES, and without forcing.
+        return toolbox._close_app({"name": value})
     if action == "open_link":
         return open_link(value, toolbox.dry_run)
     if action == "copy_text":
