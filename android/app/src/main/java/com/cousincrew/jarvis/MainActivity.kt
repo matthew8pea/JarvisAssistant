@@ -305,6 +305,10 @@ open class MainActivity : Activity() {
 
     private fun say(text: String) = JSONObject().put("content", text)
 
+    /** The user's own personality from Settings, or the Jarvis one when blank. */
+    private fun persona() = "Your name is Jarvis, a voice assistant. " +
+        store.getString("personality", "")!!.ifBlank { PERSONALITY }
+
     /** Called off the UI thread. Uses the device location unless a place was named. */
     private fun weather(place: String): JSONObject {
         var name = "Where you are"
@@ -362,8 +366,8 @@ open class MainActivity : Activity() {
     }
 
     private fun ask(id: Int, past: JSONArray, text: String): JSONObject {
-        val system = "You are Jarvis, a concise voice assistant. Answer in plain text. " +
-            "Your only device actions are the set_timer and open_app tools. Answer general questions yourself from what you know. " +
+        val system = persona() + " Keep replies short, since they are read aloud. Answer in plain text. " +
+            "Your only device actions are the tools you are given. Answer general questions yourself from what you know. " +
             "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
             "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
@@ -448,6 +452,7 @@ open class MainActivity : Activity() {
                 val parts = JSONArray().put(JSONObject().put("text", text))
                     .put(JSONObject().put("inline_data", JSONObject().put("mime_type", type).put("data", file.getString("data"))))
                 val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                    .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", persona()))))
                 http.outputStream.use { it.write(body.toString().toByteArray()) }
                 check(http.responseCode == 200) { "error ${http.responseCode}. Gemini couldn't read that file." }
                 val all = StringBuilder()
@@ -494,7 +499,7 @@ open class MainActivity : Activity() {
             http.doOutput = true
             http.setRequestProperty("X-Jarvis-Password", store.getString("pcPassword", ""))
             http.setRequestProperty("Content-Type", "application/json")
-            http.outputStream.use { it.write(JSONObject().put("messages", messages).toString().toByteArray()) }
+            http.outputStream.use { it.write(JSONObject().put("messages", messages).put("persona", persona()).toString().toByteArray()) }
             check(http.responseCode == 200) { if (http.responseCode == 401) "wrong password" else "PC error" }
             val answer = StringBuilder()
             var done = false
@@ -578,11 +583,13 @@ open class MainActivity : Activity() {
                     .put(JSONArray().put("Gemini API key").put("GEMINI_API_KEY").put(store.getString("key", "")).put(JSONArray()))
                     .put(JSONArray().put("PC address (blank = Gemini only)").put("PC_ADDRESS").put(store.getString("pc", "")).put(JSONArray()))
                     .put(JSONArray().put("PC password").put("PC_PASSWORD").put(store.getString("pcPassword", "")).put(JSONArray()))
-                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray())).toString()
+                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray()))
+                    .put(JSONArray().put("Personality (blank = classic Jarvis)").put("PERSONALITY").put(store.getString("personality", "")).put(JSONArray())).toString()
                 "save" -> args.getJSONObject(0).let {
                     store.edit().putString("key", it.getString("GEMINI_API_KEY"))
                         .putString("pc", it.getString("PC_ADDRESS")).putString("pcPassword", it.getString("PC_PASSWORD"))
-                        .putString("model", it.getString("GEMINI_MODEL").ifBlank { MODEL }).apply()
+                        .putString("model", it.getString("GEMINI_MODEL").ifBlank { MODEL })
+                        .putString("personality", it.getString("PERSONALITY")).apply()
                     runOnUiThread { recreate() }
                 }
             }
@@ -592,6 +599,8 @@ open class MainActivity : Activity() {
 
     private companion object {
         const val MODEL = "gemini-3.5-flash-lite"
+        const val PERSONALITY = "Speak like a composed British butler: polite, precise and quietly witty. " +
+            "Call the user sir unless they ask for something else. Never let the wit get in the way of the answer."
         const val TOOLS = """[{"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }
