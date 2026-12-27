@@ -166,9 +166,67 @@ open class MainActivity : Activity() {
             syncNow()
             return reply(text, "I'll remember that.")
         }
+        local(text)?.let { return reply(text, it) }
         status("Thinking…")
         perform(++request, text, routine(text) ?: listOf(text))
     }
+
+    /** Commands the PC app also answers without a model, or null. */
+    private fun local(said: String): String? {
+        val plain = said.lowercase().trim(' ', '.', '!', '?')
+        val facts = store.getString("memory", "")!!.lines().filter { it.isNotBlank() }
+        if (plain in listOf("help", "what can you do")) return "I can set timers and reminders, open apps and websites, " +
+            "control volume and playback, play Spotify, tell you the weather and your battery level, take notes, " +
+            "remember facts, run your routines, and search the web when you ask. With a PC set up, I can also control it."
+        if (plain in listOf("what do you remember", "what do you remember about me", "show memory", "review memory"))
+            return if (facts.isEmpty()) "I don't have any saved facts."
+            else facts.mapIndexed { i, fact -> "Memory item ${i + 1}: $fact" }.joinToString("\n")
+        val number = Regex("(?:forget|delete|remove) (?:saved )?(?:memory|fact)(?: item)? (\\d+)").matchEntire(plain)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (number !in 1..facts.size) return "There's no memory item $number."
+        store.edit().putString("memory", facts.filterIndexed { i, _ -> i != number - 1 }.joinToString("") { "$it\n" }).apply()
+        syncNow()
+        return "Forgot: ${facts[number - 1]}"
+    }
+
+    private fun addNote(text: String): String {
+        store.edit().putString("notes", store.getString("notes", "") + text.replace('\n', ' ').trim() + "\n").apply()
+        return "Note saved."
+    }
+
+    private fun readNotes() = store.getString("notes", "")!!.lines().filter { it.isNotBlank() }
+        .takeLast(10).joinToString("\n").ifEmpty { "There are no notes yet." }
+
+    private fun openWebsite(address: String): String {
+        val url = Uri.parse(if ("://" in address) address else "https://$address")
+        if (url.scheme !in listOf("http", "https") || url.host.isNullOrBlank()) return "That isn't a web address."
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, url))
+            "Opened ${url.host}."
+        } catch (e: ActivityNotFoundException) {
+            "No browser was found."
+        }
+    }
+
+    private fun battery(): String {
+        val level = getSystemService(android.os.BatteryManager::class.java)
+            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return "Your phone's battery is at $level percent."
+    }
+
+    /** The same model list the PC's Settings offers. Empty if it can't be fetched. */
+    private fun models(): JSONArray = runCatching {
+        val key = store.getString("key", "")!!
+        check(key.isNotBlank())
+        val http = URL("https://generativelanguage.googleapis.com/v1beta/openai/models").openConnection() as HttpURLConnection
+        http.connectTimeout = 3000
+        http.readTimeout = 5000
+        http.setRequestProperty("Authorization", "Bearer $key")
+        val data = JSONObject(http.inputStream.bufferedReader().readText()).getJSONArray("data")
+        val skip = listOf("embedding", "image", "tts", "audio", "live", "robotics")
+        JSONArray((0 until data.length()).map { data.getJSONObject(it).getString("id").removePrefix("models/") }
+            .filter { name -> name.startsWith("gemini") && skip.none { it in name } }.sortedDescending())
+    }.getOrDefault(JSONArray())
 
     /** The steps of a saved routine ("name: step; step"), or null. App launches go last. */
     private fun routine(said: String): List<String>? {
@@ -228,6 +286,10 @@ open class MainActivity : Activity() {
                 "list_reminders" -> listReminders()
                 "cancel_reminder" -> cancelReminders(args.getString("query"))
                 "play_spotify" -> playSpotify(args.getString("query"))
+                "add_note" -> addNote(args.getString("text"))
+                "read_notes" -> readNotes()
+                "open_website" -> openWebsite(args.getString("url"))
+                "battery" -> battery()
                 "pc_command" -> "Ask for PC actions on their own."
                 else -> "I can't do that yet."
             }
@@ -670,7 +732,7 @@ open class MainActivity : Activity() {
                     .put(JSONArray().put("PC password").put("PC_PASSWORD").put(store.getString("pcPassword", "")).put(JSONArray()))
                     .put(JSONArray().put("Sync repo, private (owner/name)").put("SYNC_REPO").put(store.getString("syncRepo", "")).put(JSONArray()))
                     .put(JSONArray().put("Sync token").put("SYNC_TOKEN").put(store.getString("syncToken", "")).put(JSONArray()))
-                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(JSONArray()))
+                    .put(JSONArray().put("Gemini model").put("GEMINI_MODEL").put(store.getString("model", MODEL)).put(models()))
                     .put(JSONArray().put("Personality (blank = classic Jarvis)").put("PERSONALITY").put(store.getString("personality", "")).put(JSONArray())).toString()
                 "save" -> args.getJSONObject(0).let {
                     store.edit().putString("key", it.getString("GEMINI_API_KEY"))
@@ -689,6 +751,6 @@ open class MainActivity : Activity() {
         const val MODEL = "gemini-3.5-flash-lite"
         const val PERSONALITY = "Speak like a composed British butler: polite, precise and quietly witty. " +
             "Call the user sir unless they ask for something else. Never let the wit get in the way of the answer."
-        const val TOOLS = """[{"type": "function", "function": {"name": "pc_command", "description": "Control the user's Windows PC, not this phone. system_stats reports the PC's CPU, memory, disk, battery and uptime", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["play_pause", "next", "previous", "volume_up", "volume_down", "mute", "unmute", "set_volume", "open_app", "close_app", "open_link", "copy_text", "lock_pc", "system_stats"]}, "value": {"type": "string", "description": "App name for open_app or close_app, 0 to 100 for set_volume, the web address for open_link, or the text for copy_text. Leave empty to send what is on the phone's clipboard, such as for this link or my clipboard"}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
+        const val TOOLS = """[{"type": "function", "function": {"name": "add_note", "description": "Save a note on this phone", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}}, {"type": "function", "function": {"name": "read_notes", "description": "Read the latest notes saved on this phone", "parameters": {"type": "object", "properties": {}, "required": []}}}, {"type": "function", "function": {"name": "open_website", "description": "Open a web page on this phone", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}, {"type": "function", "function": {"name": "battery", "description": "This phone's battery level", "parameters": {"type": "object", "properties": {}, "required": []}}}, {"type": "function", "function": {"name": "pc_command", "description": "Control the user's Windows PC, not this phone. system_stats reports the PC's CPU, memory, disk, battery and uptime", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["play_pause", "next", "previous", "volume_up", "volume_down", "mute", "unmute", "set_volume", "open_app", "close_app", "open_link", "copy_text", "lock_pc", "system_stats"]}, "value": {"type": "string", "description": "App name for open_app or close_app, 0 to 100 for set_volume, the web address for open_link, or the text for copy_text. Leave empty to send what is on the phone's clipboard, such as for this link or my clipboard"}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_timer", "description": "Start a countdown timer. Only when the user asks for a timer or countdown, never for a reminder", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]}}}, {"type": "function", "function": {"name": "open_app", "description": "Open an installed app by its name", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}, {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "get_weather", "description": "Today's weather. Leave place empty for the user's own location", "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": []}}}, {"type": "function", "function": {"name": "set_reminder", "description": "Use for every 'remind me' request, including ones like 'in 5 minutes'. Work out the local time from the current time", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "time": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS"}}, "required": ["text", "time"]}}}, {"type": "function", "function": {"name": "media", "description": "Control volume or playback", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["volume_up", "volume_down", "mute", "unmute", "play", "pause", "next", "previous"]}}, "required": ["action"]}}}, {"type": "function", "function": {"name": "set_volume", "description": "Set media volume", "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]}}}, {"type": "function", "function": {"name": "list_reminders", "description": "List the user's upcoming reminders", "parameters": {"type": "object", "properties": {"filter": {"type": "string", "description": "Leave empty"}}, "required": []}}}, {"type": "function", "function": {"name": "cancel_reminder", "description": "Cancel reminders whose text contains the query, or 'all'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}, {"type": "function", "function": {"name": "play_spotify", "description": "Play music on Spotify. The query is the song, artist, album or playlist, such as 'Song Title Artist'", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}]"""
     }
 }
