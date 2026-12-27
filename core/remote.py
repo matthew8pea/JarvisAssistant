@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
+from brain.auto_search import auto_query
 from brain.ollama_brain import _web_note
 from skills.tools import ToolBox, _validated_web_url
 from skills.windows_basic import media_action
@@ -138,13 +139,22 @@ def start(config, password: str, port: int = PORT):
                     said = command(toolbox, str(body.get("action", "")), str(body.get("value", "")))
                     return self.reply(200, {"said": said})
                 query, sources = str(body.get("search", "")).strip()[:500], []
-                if query:  # search here for free, then let the model sum it up
-                    toolbox = ToolBox(None, lambda question: False, dry_run=config.dry_run)
-                    found = toolbox._web_results({"query": query})
-                    sources = getattr(toolbox, "sources", [])
-                    messages = [{"role": "user", "content": f"{query}\n\n{_web_note(found)}"}]
-                else:
+                asked = bool(query)
+                if not asked:
                     messages = body["messages"]
+                    said = [str(m.get("content", "")) for m in messages if m.get("role") == "user"]
+                    query = auto_query(said[-1], said[-2] if len(said) > 1 else "", "")[:500] if said else ""
+                if query:  # search here for free, then let the model sum it up
+                    try:
+                        toolbox = ToolBox(None, lambda question: False, dry_run=config.dry_run)
+                        found = toolbox._web_results({"query": query})
+                        sources = getattr(toolbox, "sources", [])
+                        question = query if asked else said[-1]
+                        messages = [{"role": "user", "content": f"{question}\n\n{_web_note(found)}"}]
+                    except Exception:
+                        if asked:
+                            raise  # an explicit search that failed should say so
+                        query = ""  # otherwise answer from memory
                 system = {"role": "system", "content": "You are Jarvis, a concise voice assistant. Answer in plain text. "
                           + str(body.get("persona", ""))[:8000]}
                 result = requests.post(f"{config.ollama_base_url}/api/chat", timeout=110, stream=True, json={
