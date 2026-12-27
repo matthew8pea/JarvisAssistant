@@ -80,6 +80,7 @@ def open_settings(root, config, restart):
         ("Voice (off = Windows)", "KOKORO_VOICE", config.kokoro_voice, VOICES),
         ("Talk hotkey", "PTT_KEY", config.ptt_key, list(KEYS)),
         ("Weather city (blank = auto)", "WEATHER_CITY", os.getenv("WEATHER_CITY", ""), []),
+        ("Personality (blank = classic Jarvis)", "PERSONALITY", os.getenv("PERSONALITY", ""), []),
         ("Gemini API key", "GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""), []),
         ("Gemini model", "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), gemini_models()),
     )

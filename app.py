@@ -179,6 +179,7 @@ class Api:
             ("Weather city (blank = auto)", "WEATHER_CITY", os.getenv("WEATHER_CITY", ""), []),
             (f"Phone password (blank = off). PC address: {remote.address()}", "JARVIS_REMOTE_PASSWORD",
              os.getenv("JARVIS_REMOTE_PASSWORD", ""), []),
+            ("Personality (blank = classic Jarvis)", "PERSONALITY", os.getenv("PERSONALITY", ""), []),
             ("Gemini API key", "GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""), []),
             ("Gemini model", "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), prefs.gemini_models()),
         ]
