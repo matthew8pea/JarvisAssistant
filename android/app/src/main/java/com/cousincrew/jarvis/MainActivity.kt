@@ -407,7 +407,11 @@ open class MainActivity : Activity() {
         val system = persona() + " Keep replies short, since they are read aloud. Answer in plain text. " +
             "Your only device actions are the tools you are given. Answer general questions yourself from what you know. " +
             "Never claim an action without calling its tool. A 'remind me' request always uses set_reminder, never set_timer. Local time now: ${LocalDateTime.now()}.\nRemembered facts:\n" + store.getString("memory", "") +
-            "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "")
+            "\nThe user's rules. Follow them, including when choosing tool arguments:\n" + store.getString("rules", "") +
+            (if (store.getString("pc", "")!!.isBlank()) "" else
+                "\nDevices: you are on the phone, and pc_command controls the user's PC. A device named in the request wins. " +
+                "A follow-up that names none, such as 'now 58', 'louder' or 'pause it', stays on the device of the previous action. " +
+                "A new request with no earlier action to follow is for the phone.")
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (i in 0 until past.length()) messages.put(past.get(i))
         messages.put(JSONObject().put("role", "user").put("content", text))
@@ -532,7 +536,7 @@ open class MainActivity : Activity() {
             http.setRequestProperty("Content-Type", "application/json")
             http.outputStream.use { it.write(args.toString().toByteArray()) }
             when (http.responseCode) {
-                200 -> JSONObject(http.inputStream.bufferedReader().readText()).getString("said")
+                200 -> "On your PC: " + JSONObject(http.inputStream.bufferedReader().readText()).getString("said")
                 401 -> "The PC password is wrong."
                 400 -> "Update and restart Jarvis on your PC."
                 else -> "Your PC couldn't do that."
@@ -542,12 +546,12 @@ open class MainActivity : Activity() {
         }
     }
 
-    /** Web search and PC control are only offered when asked for, so ordinary questions reach the PC. */
+    /** Web search is only offered when asked for, so ordinary questions reach the PC. PC control needs a PC address. */
     private fun toolsFor(text: String): JSONArray {
         val all = JSONArray(TOOLS)
         fun said(words: String) = Regex("\\b($words)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val search = said("search|google|look up|online")
-        val pc = said("pc|computer") && store.getString("pc", "")!!.isNotBlank()
+        val pc = store.getString("pc", "")!!.isNotBlank()  // always, so follow-ups like "now 58" can reach it
         val kept = JSONArray()
         for (i in 0 until all.length()) all.getJSONObject(i).let {
             val name = it.getJSONObject("function").getString("name")
