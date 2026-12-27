@@ -12,6 +12,10 @@ function popup(body, buttons) {
   if (!box.open) box.showModal();
 }
 const close = () => box.close();
+// Tapping anywhere outside a dropdown closes it, even on blank space that doesn't take focus.
+box.addEventListener('pointerdown', e => box.querySelectorAll('.options').forEach(list => {
+  if (!list.parentNode.contains(e.target)) list.hidden = true;
+}));
 
 window.ui = {
   chat(who, text) {
@@ -83,7 +87,12 @@ async function settings() {
     const list = el('div', { className: 'options', hidden: true }, ...choices.filter(Boolean).map(c =>
       el('button', { type: 'button', textContent: c, onclick: () => { input.value = c; list.hidden = true; } })));
     const field = el('div', { className: 'field' }, el('label', { htmlFor: key, textContent: label }), input, list);
-    input.onfocus = input.onclick = () => { list.hidden = !choices.filter(Boolean).length; };
+    // A second tap on the box closes the list again.
+    input.onclick = () => { list.hidden = !list.hidden || !choices.filter(Boolean).length; };
+    input.onkeydown = e => {
+      if (e.key === 'ArrowDown') list.hidden = !choices.filter(Boolean).length;
+      else if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); list.hidden = true; }
+    };
     field.onfocusout = e => { if (!field.contains(e.relatedTarget)) list.hidden = true; };
     return field;
   });
